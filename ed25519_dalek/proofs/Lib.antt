@@ -1,0 +1,16 @@
+-- Copyright 2026 The ed25519-dalek-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+pub mod Bytes
+pub mod Field
+pub mod Keys
+pub mod Multiples
+pub mod Points
+pub mod Powers
+pub mod Scalar
+pub mod Table
+
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic

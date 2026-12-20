@@ -1,0 +1,163 @@
+-- Copyright 2026 The ed25519-dalek-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Between bytes and words.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Bytes ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use bit_or, bit_xor, suc, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Numbers.Bits use of_little_endian
+from Rattle.core.specs.Lemmas.Text.Pattern use text_eq-eq
+from Rattle.ed25519_dalek.crate.needs use bytes-load_at-returns-goal, bytes-same-returns-goal, bytes-word-returns-goal
+from Rattle.ed25519_dalek.specs.Limbs use words
+from native.Bits use
+    bit_or_comm, bit_xor-zero, bit_xor_assoc, bit_xor_self, eq_of_test_bit-eq, test_bit, test_bit-bit_or, zero-bit_xor,
+    zero-test_bit
+from native.Bool use eqb
+from native.List use get_elem?, drop, drop-drop, drop-take, length, length-drop, length-take_of_le, take, take-add
+from native.Nat use pow-suc
+from std.Bool use Bool, false, true, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use some
+from std.Path use ap, ap₂, refl, sym, ◌∙◌, ◌≡◌
+
+pub bytes-word-returns {𝓁} : bytes-word-returns-goal {𝓁}
+bytes-word-returns known =
+    let k = known.args.at in
+    let bytes = known.args.bytes.now in
+    let cut : drop k (take (k + 8) bytes) ≡ take (k + 8 - k) (drop k bytes) = drop-take k (k + 8) bytes in
+    let width : k + 8 - k ≡ 8 = omega in
+    grind (cut, width, known.index.ensures.value, known.as_array.ensures.value, known.unwrap.ensures.value,
+      known.from_le_bytes.ensures.value.0)
+
+-- Bytes in two parts: the second counts 256 ^ n, where n is how many the first has.
+pub of_little_endian-append : (s t : List ℕ)
+    → of_little_endian (s ++ t) ≡ of_little_endian s + 256 ^ length s * of_little_endian t
+of_little_endian-append [] t = omega
+of_little_endian-append (x ∷ s) t =
+    let t' = of_little_endian t in
+    let rest = of_little_endian-append s t in
+    let more : 256 ^ suc (length s) * t' ≡ 256 * (256 ^ length s * t') =
+        ap (λ n. n * t') (pow-suc 256 (length s)) ∙ omega in
+    omega only (rest, more)
+
+-- The first eight bytes are the lowest word.
+one_word : (n : ℕ) (s : List ℕ) → 8 ≤ length s
+    → of_little_endian (take (8 + n) s)
+      ≡ of_little_endian (take 8 s) + 2 ^ 64 * of_little_endian (take n (drop 8 s))
+one_word n s there =
+    ap of_little_endian (take-add 8 n s) ∙ of_little_endian-append (take 8 s) (take n (drop 8 s))
+      ∙ ap (λ k. of_little_endian (take 8 s) + 256 ^ k * of_little_endian (take n (drop 8 s)))
+          (length-take_of_le 8 s there)
+
+four_words : (at : ℕ) (bytes : List ℕ) → at + 32 ≤ length bytes
+    → words (of_little_endian (take 8 (drop at bytes))) (of_little_endian (take 8 (drop (at + 8) bytes)))
+        (of_little_endian (take 8 (drop (at + 16) bytes))) (of_little_endian (take 8 (drop (at + 24) bytes)))
+      ≡ of_little_endian (take 32 (drop at bytes))
+four_words at bytes there =
+    let N = λ (k n : ℕ). of_little_endian (take n (drop k bytes)) in
+    let long = λ (k : ℕ). length-drop k bytes in
+    let twice : at + 8 + 8 ≡ at + 16 = omega in
+    let thrice : at + 16 + 8 ≡ at + 24 = omega in
+    let first : N at 32 ≡ N at 8 + 2 ^ 64 * N (at + 8) 24 =
+        one_word 24 (drop at bytes) (omega only (there, long at))
+          ∙ ap (λ s. N at 8 + 2 ^ 64 * of_little_endian (take 24 s)) (drop-drop 8 at bytes) in
+    let second : N (at + 8) 24 ≡ N (at + 8) 8 + 2 ^ 64 * N (at + 16) 16 =
+        one_word 16 (drop (at + 8) bytes) (omega only (there, long (at + 8)))
+          ∙ ap (λ s. N (at + 8) 8 + 2 ^ 64 * of_little_endian (take 16 s))
+              (drop-drop 8 (at + 8) bytes ∙ ap (λ k. drop k bytes) twice) in
+    let third : N (at + 16) 16 ≡ N (at + 16) 8 + 2 ^ 64 * N (at + 24) 8 =
+        one_word 8 (drop (at + 16) bytes) (omega only (there, long (at + 16)))
+          ∙ ap (λ s. N (at + 16) 8 + 2 ^ 64 * of_little_endian (take 8 s))
+              (drop-drop 8 (at + 16) bytes ∙ ap (λ k. drop k bytes) thrice) in
+    omega only (first, second, third)
+
+pub bytes-load_at-returns {𝓁} : bytes-load_at-returns-goal {𝓁}
+bytes-load_at-returns known =
+    let at = known.args.at in
+    let bytes = known.args.bytes.now in
+    omega only (four_words at bytes known.requires, known.word.ensures.value, known.word-2.ensures.value,
+      known.word-3.ensures.value, known.word-4.ensures.value)
+
+-- ---- The same bytes
+
+either_zero : (a b : ℕ) → bit_or a b ≡ 0 → (a ≡ 0) × (b ≡ 0)
+either_zero a b none = (half a b none, half b a (bit_or_comm b a ∙ none))
+  where
+    half : (a b : ℕ) → bit_or a b ≡ 0 → a ≡ 0
+    half a b none =
+      eq_of_test_bit-eq a 0 λ i.
+        let whole : (test_bit a i || test_bit b i) ≡ false =
+          sym (test_bit-bit_or a b i) ∙ ap (λ n. test_bit n i) none ∙ zero-test_bit i in
+        grind (whole, zero-test_bit i)
+
+pub no_difference : (a b : ℕ) → bit_xor a b ≡ 0 → a ≡ b
+no_difference a b none =
+    sym (bit_xor-zero a) ∙ ap (bit_xor a) (sym (bit_xor_self b)) ∙ sym (bit_xor_assoc a b b)
+      ∙ ap (λ n. bit_xor n b) none ∙ zero-bit_xor b
+
+AreBytes : List ℕ → Type 0
+AreBytes s = (i b : ℕ) → get_elem? s i ≡ some b → b < 2 ^ 8
+
+same_bytes : (s t : List ℕ) → length s ≡ length t → AreBytes s → AreBytes t
+    → of_little_endian s ≡ of_little_endian t
+    → s ≡ t
+unfolding AreBytes
+same_bytes [] [] _ _ _ _ = refl
+same_bytes [] (_ ∷ _) size _ _ _ = absurd omega
+same_bytes (_ ∷ _) [] size _ _ _ = absurd omega
+same_bytes (x ∷ s) (y ∷ t) size small small' equals =
+    let first : x ≡ y = omega only (equals, small 0 x refl, small' 0 y refl) in
+    let others : of_little_endian s ≡ of_little_endian t = omega only (equals, first) in
+    let more = same_bytes s t omega (λ i. small (suc i)) (λ i. small' (suc i)) others in
+    ap₂ ◌∷◌ first more
+
+pub same_answers : (a b : Bool) → (a ≡ true → b ≡ true) → (b ≡ true → a ≡ true) → a ≡ b
+same_answers = grind
+
+differences : (a0 a1 a2 a3 b0 b1 b2 b3 : ℕ) → ℕ
+differences a0 a1 a2 a3 b0 b1 b2 b3 =
+    bit_or (bit_or (bit_or (bit_xor a0 b0) (bit_xor a1 b1)) (bit_xor a2 b2)) (bit_xor a3 b3)
+
+no_differences : (a0 a1 a2 a3 b0 b1 b2 b3 : ℕ) → eqb (differences a0 a1 a2 a3 b0 b1 b2 b3) 0 ≡ true
+    → words a0 a1 a2 a3 ≡ words b0 b1 b2 b3
+unfolding differences
+no_differences a0 a1 a2 a3 b0 b1 b2 b3 same =
+    let none : differences a0 a1 a2 a3 b0 b1 b2 b3 ≡ 0 = grind only same in
+    let (three, last) = either_zero _ _ none in
+    let (two, third) = either_zero _ _ three in
+    let (first, second) = either_zero _ _ two in
+    ap₂ (λ x y. words x y a2 a3) (no_difference a0 b0 first) (no_difference a1 b1 second)
+      ∙ ap₂ (λ x y. words b0 b1 x y) (no_difference a2 b2 third) (no_difference a3 b3 last)
+
+alike : (a0 a1 a2 a3 b0 b1 b2 b3 : ℕ) → a0 ≡ b0 → a1 ≡ b1 → a2 ≡ b2 → a3 ≡ b3
+    → eqb (differences a0 a1 a2 a3 b0 b1 b2 b3) 0 ≡ true
+unfolding differences
+alike a0 a1 a2 a3 b0 b1 b2 b3 e0 e1 e2 e3 =
+    rw (e0, e1, e2, e3, bit_xor_self b0, bit_xor_self b1, bit_xor_self b2, bit_xor_self b3) refl
+
+pub bytes-same-returns {𝓁} : bytes-same-returns-goal {𝓁}
+unfolding AreBytes differences
+bytes-same-returns known =
+    let a = known.fields_of-a in
+    let b = known.fields_of-b in
+    let s = known.args.a.now in
+    let t = known.args.b.now in
+    let ra = known.ranges-fields_of-a in
+    let rb = known.ranges-fields_of-b in
+    let is_s : of_little_endian s ≡ words a.w0 a.w1 a.w2 a.w3 =
+      sym known.load.ensures.value ∙ known.fields_of-a.is in
+    let is_t : of_little_endian t ≡ words b.w0 b.w1 b.w2 b.w3 =
+      sym known.load-2.ensures.value ∙ known.fields_of-b.is in
+    let there = λ (same : eqb (differences a.w0 a.w1 a.w2 a.w3 b.w0 b.w1 b.w2 b.w3) 0 ≡ true).
+      same_bytes s t (known.ranges.a-length ∙ sym known.ranges.b-length) known.ranges.a-items known.ranges.b-items
+        (is_s ∙ no_differences a.w0 a.w1 a.w2 a.w3 b.w0 b.w1 b.w2 b.w3 same ∙ sym is_t) in
+    let back = λ (e : s ≡ t).
+      let words_agree : words a.w0 a.w1 a.w2 a.w3 ≡ words b.w0 b.w1 b.w2 b.w3 =
+        sym is_s ∙ ap of_little_endian e ∙ is_t in
+      let each : (a.w0 ≡ b.w0) × (a.w1 ≡ b.w1) × (a.w2 ≡ b.w2) × (a.w3 ≡ b.w3) =
+        (omega only (words_agree, ra, rb), omega only (words_agree, ra, rb), omega only (words_agree, ra, rb),
+          omega only (words_agree, ra, rb)) in
+      alike a.w0 a.w1 a.w2 a.w3 b.w0 b.w1 b.w2 b.w3 each.0 each.1 each.2 each.3 in
+    same_answers _ _ (λ same. (text_eq-eq s t).1 (there same)) (λ same. back ((text_eq-eq s t).0 same))

@@ -1,0 +1,193 @@
+-- Copyright 2026 The ed25519-dalek-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The base point, its order, and that signatures verify.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌
+from Rattle.core.specs.Lemmas.Text.Pattern use text_eq-eq
+from Rattle.ed25519_dalek.specs use
+    Point, add, affine, base, decompress, double, encode, equal, hashed, little_endian, mul, negative, of_little_endian,
+    order, p, plus, public_key, secret_number, secret_prefix, sign, sub, sum_from, times, verifies
+from Rattle.ed25519_dalek.specs.Lemmas.Curve use
+    Fine, Spot, join, join-associative, join-commutative, join-fine, join-opposite, join-zero, opposite, opposite-fine,
+    spot, zero-fine, zero_spot
+from Rattle.ed25519_dalek.specs.Lemmas.Decoding use decompress-is, number_again
+from Rattle.ed25519_dalek.specs.Lemmas.Field use cancel, same_numbers
+from Rattle.ed25519_dalek.specs.Lemmas.Multiples use
+    Is, affine-is, bytes_of, encode-is, mult, mult-add, mult-fine, mult-mod, mult-mult, mult-zero_spot, negative-is,
+    plus-is, times-is
+from native.Bool use ltb
+from std.Bool use false, true, ◌&&◌
+from std.List use List, ◌++◌
+from std.Option use none, some
+from std.Path use ap, ap₂, refl, sym, ◌∙◌, ◌≡◌
+
+abbrev pub base_spot : Spot
+base_spot =
+    spot 15112221349535400772501151409588531511454012693041857206046113283949847762202
+      46316835694926478169428394003475163141307993866256225615783033603165251855960
+
+pub base-fine : Fine base_spot
+base-fine = record { x_small = omega; y_small = omega; on = refl }
+
+pub base-is : Is base base_spot
+base-is = affine-is base_spot
+
+abbrev order_point : Point
+order_point = times order base
+
+order_x : order_point.X % p ≡ 0
+unfolding times sum_from plus mul sub add double
+order_x = refl
+
+order_y : order_point.Y % p ≡ order_point.Z % p
+unfolding times sum_from plus mul sub add double
+order_y = refl
+
+-- The base point taken `order` times is the neutral point.
+pub base-order : mult order base_spot ≡ zero_spot
+base-order =
+    let a = mult order base_spot in
+    let fine = mult-fine order base_spot base-fine in
+    let is = times-is order base base_spot base-fine base-is omega in
+    let z = order_point.Z in
+    let x : a.x ≡ 0 =
+      same_numbers a.x 0 fine.x_small omega
+        (cancel a.x 0 z is.there (sym is.X_is ∙ order_x ∙ ap (λ x. x % p) {x = 0} {y = 0 * z} omega)) in
+    let y : a.y ≡ 1 =
+      same_numbers a.y 1 fine.y_small omega
+        (cancel a.y 1 z is.there (sym is.Y_is ∙ order_y ∙ ap (λ x. x % p) {y = 1 * z} omega)) in
+    ap₂ spot x y
+
+pub base-mod : (n : ℕ) → mult (n % order) base_spot ≡ mult n base_spot
+base-mod n = mult-mod n order base_spot base-fine base-order
+
+-- (a + b) + (c + e) = (a + c) + (b + e)
+pub exchange : (a b c e : Spot) → Fine a → Fine b → Fine c → Fine e
+    → join (join a b) (join c e) ≡ join (join a c) (join b e)
+exchange a b c e fa fb fc fe =
+    join-associative a b (join c e) fa fb (join-fine c e fc fe)
+      ∙ ap (join a)
+          (sym (join-associative b c e fb fc fe) ∙ ap (λ s. join s e) (join-commutative b c)
+            ∙ join-associative c b e fc fb fe)
+      ∙ sym (join-associative a c (join b e) fa fc (join-fine b e fb fe))
+
+pub mult-join : (n : ℕ) (a b : Spot) → Fine a → Fine b → mult n (join a b) ≡ join (mult n a) (mult n b)
+unfolding mult
+mult-join zero a b fa fb = sym (join-zero zero_spot zero-fine)
+mult-join (suc n) a b fa fb =
+    ap (join (join a b)) (mult-join n a b fa fb)
+      ∙ exchange a b (mult n a) (mult n b) fa fb (mult-fine n a fa) (mult-fine n b fb)
+
+-- [k](-A) + ([r]B + [k]A) = [r]B
+pub taken_back : (k : ℕ) (a b : Spot) → Fine a → Fine b → join (mult k (opposite a)) (join b (mult k a)) ≡ b
+taken_back k a b fa fb =
+    let o = opposite a in
+    let fo = opposite-fine a fa in
+    let ka = mult-fine k a fa in
+    let ko = mult-fine k o fo in
+    let none : join (mult k a) (mult k o) ≡ zero_spot =
+      sym (mult-join k a o fa fo) ∙ ap (mult k) (join-opposite a fa) ∙ mult-zero_spot k in
+    join-commutative (mult k o) (join b (mult k a)) ∙ join-associative b (mult k a) (mult k o) fb ka ko
+      ∙ ap (join b) none ∙ join-commutative b zero_spot ∙ join-zero b fb
+
+-- ---- Keys and signatures
+
+pub secret_number-small : (seed : List ℕ) → secret_number seed < 2 ^ 256
+unfolding secret_number
+secret_number-small seed = omega
+
+-- The point of a public key.
+abbrev pub key_spot : (seed : List ℕ) → Spot
+key_spot seed = mult (secret_number seed) base_spot
+
+pub key-fine : (seed : List ℕ) → Fine (key_spot seed)
+key-fine seed = mult-fine (secret_number seed) base_spot base-fine
+
+pub base_multiple : (n : ℕ) → n < 2 ^ 256 → encode (times n base) ≡ bytes_of (mult n base_spot)
+base_multiple n small =
+    encode-is (times n base) (mult n base_spot) (mult-fine n base_spot base-fine)
+      (times-is n base base_spot base-fine base-is small)
+
+pub public_key-is : (seed : List ℕ) → public_key seed ≡ bytes_of (key_spot seed)
+unfolding public_key
+public_key-is seed = base_multiple (secret_number seed) (secret_number-small seed)
+
+-- Every public key can be decoded.
+pub public_key-decodes : (seed : List ℕ)
+    → decompress (public_key seed) ≡ some (affine (key_spot seed).x (key_spot seed).y)
+public_key-decodes seed = ap decompress (public_key-is seed) ∙ decompress-is (key_spot seed) (key-fine seed)
+
+-- The left side of the crate's equation, for any key that is a point.
+pub equation-is : (k s : ℕ) (a : Spot) → Fine a → k < 2 ^ 256 → s < 2 ^ 256
+    → encode (plus (times k (negative (affine a.x a.y))) (times s base))
+      ≡ bytes_of (join (mult k (opposite a)) (mult s base_spot))
+equation-is k s a fine k_small s_small =
+    let o = opposite a in
+    let fo = opposite-fine a fine in
+    let left = times-is k (negative (affine a.x a.y)) o fo (negative-is (affine a.x a.y) a (affine-is a)) k_small in
+    let right = times-is s base base_spot base-fine base-is s_small in
+    let ko = mult-fine k o fo in
+    let sb = mult-fine s base_spot base-fine in
+    encode-is _ _ (join-fine _ _ ko sb) (plus-is _ _ _ _ ko sb left right)
+
+-- `sign` with names for its parts.
+pub sign_is : (seed message : List ℕ) (r k a : ℕ) → r ≡ hashed (secret_prefix seed ++ message)
+    → k ≡ hashed (encode (times r base) ++ public_key seed ++ message) → a ≡ secret_number seed
+    → sign seed message ≡ encode (times r base) ++ little_endian 32 ((r + k * a) % order)
+unfolding sign
+sign_is seed message r k a r_is k_is a_is =
+    sym
+      (ap (λ a. encode (times r base) ++ little_endian 32 ((r + k * a) % order)) a_is
+        ∙ ap (λ k. encode (times r base) ++ little_endian 32 ((r + k * secret_number seed) % order)) k_is
+        ∙ ap (λ r. encode (times r base) ++ little_endian 32
+            ((r + hashed (encode (times r base) ++ public_key seed ++ message) * secret_number seed) % order)) r_is)
+
+-- A signature whose halves fulfil the equation is valid.
+pub passes : (key message : List ℕ) (a : Spot) (n s : ℕ) → Fine a → decompress key ≡ some (affine a.x a.y)
+    → s < order
+    → let R = little_endian 32 n in
+      let k = hashed (R ++ key ++ message) in
+      encode (plus (times k (negative (affine a.x a.y))) (times s base)) ≡ R
+    → verifies key message (R ++ little_endian 32 s) ≡ true
+unfolding verifies
+passes key message a n s fine is small equation =
+    let R = little_endian 32 n in
+    let S = little_endian 32 s in
+    let k = hashed (R ++ key ++ message) in
+    let s_is : of_little_endian S ≡ s = number_again 32 s omega in
+    let A = affine a.x a.y in
+    ap (λ o. elim o [
+        | none ↦ false
+        | some A ↦
+          ltb (of_little_endian S) order
+          && equal (encode (plus (times k (negative A)) (times (of_little_endian S) base))) R
+      ]) is
+      ∙ ap (λ s. ltb s order && equal (encode (plus (times k (negative A)) (times s base))) R) s_is
+      ∙ ap (λ e. ltb s order && equal e R) equation
+      ∙ grind only (small, (text_eq-eq R R).1 refl)
+
+-- What `sign` makes passes `verifies`.
+pub signatures-verify : (seed message : List ℕ)
+    → verifies (public_key seed) message (sign seed message) ≡ true
+unfolding bytes_of
+signatures-verify seed message =
+    let r = hashed (secret_prefix seed ++ message) in
+    let k = hashed (encode (times r base) ++ public_key seed ++ message) in
+    let a = secret_number seed in
+    let s = (r + k * a) % order in
+    let A = key_spot seed in
+    let rb = mult r base_spot in
+    let rb_fine = mult-fine r base_spot base-fine in
+    let R_is : encode (times r base) ≡ bytes_of rb = base_multiple r omega in
+    let k' = hashed (bytes_of rb ++ public_key seed ++ message) in
+    let k_is : k ≡ k' = ap (λ R. hashed (R ++ public_key seed ++ message)) R_is in
+    let s_is : mult s base_spot ≡ join rb (mult k' A) =
+      base-mod (r + k * a) ∙ mult-add r (k * a) base_spot base-fine
+        ∙ ap (join rb) (sym (mult-mult k a base_spot base-fine) ∙ ap (λ k. mult k A) k_is) in
+    let equation : encode (plus (times k' (negative (affine A.x A.y))) (times s base)) ≡ bytes_of rb =
+      equation-is k' s A (key-fine seed) omega omega
+        ∙ ap bytes_of (ap (join (mult k' (opposite A))) s_is ∙ taken_back k' A rb (key-fine seed) rb_fine) in
+    ap (verifies (public_key seed) message)
+        (sign_is seed message r k a refl refl refl ∙ ap (λ R. R ++ little_endian 32 s) R_is)
+      ∙ passes (public_key seed) message A _ s (key-fine seed) (public_key-decodes seed) omega equation

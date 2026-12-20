@@ -1,0 +1,14 @@
+# Writes what the Rust crate does with many keys, messages and signatures.
+[package]
+name = "oracle"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-only"
+publish = false
+
+[dependencies]
+curve25519-dalek = "=5.1.0"
+ed25519-dalek = { version = "=3.0.0", features = ["alloc", "digest"] }
+# The last release of version 2, which has to accept the same signatures.
+ed25519-dalek-2 = { package = "ed25519-dalek", version = "=2.2.0" }
+wycheproof = { version = "=0.6.0", default-features = false, features = ["eddsa"] }

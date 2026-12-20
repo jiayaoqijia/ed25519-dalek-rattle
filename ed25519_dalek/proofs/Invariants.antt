@@ -1,0 +1,48 @@
+-- Copyright 2026 The ed25519-dalek-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What each loop keeps.
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌
+from Rattle.ed25519_dalek.crate.given use
+    field-square_times-given, point-multiple_of_base-given, point-pick-given, point-sum_of_multiples-given
+from Rattle.ed25519_dalek.specs use Point, power
+from Rattle.ed25519_dalek.specs.Lemmas.Curve use Fine, Spot
+from Rattle.ed25519_dalek.specs.Lemmas.Multiples use Is, mult
+from Rattle.ed25519_dalek.specs.Lemmas.Signing use base_spot
+from Rattle.ed25519_dalek.specs.Lemmas.Windows use Holds, eights, highs, lows, ones, wide_eights
+from Rattle.ed25519_dalek.specs.Limbs use flat, short
+from native.Bool use ltb
+from std.Bool use cond
+from std.Path use ◌≡◌
+
+abbrev pub field-square_times {𝓁} : field-square_times-given {𝓁, _}
+field-square_times = record {
+  loop-i = λ now. now.power ≡ power now.args.a (2 ^ now.i);
+}
+
+-- The row of the digit's size, if it has been looked at.
+abbrev pub point-pick {𝓁} : point-pick-given {𝓁, _}
+point-pick = record {
+  loop-j = λ now. now.found ≡ flat (mult (cond (ltb now.j now.size) 0 now.size * 256 ^ now.i) base_spot);
+}
+
+abbrev pub point-multiple_of_base {𝓁} : point-multiple_of_base-given {𝓁, _}
+point-multiple_of_base = record {
+  loop-i = λ now. Holds now.sum base_spot base_spot 0 (8 * ones now.i) 0 (highs now.i (now.args.n + eights));
+  loop-i-2 = λ now.
+    Holds now.sum base_spot base_spot 0 (128 * ones 32 + 8 * ones now.i)
+      0 (16 * highs 32 (now.args.n + eights) + lows now.i (now.args.n + eights));
+}
+
+-- The digits of the first i bytes, from the highest on.
+abbrev pub point-sum_of_multiples {𝓁} : point-sum_of_multiples-given {𝓁, _}
+point-sum_of_multiples = record {
+  loop-i = λ now. (a : Spot) → Fine a → Is now.args.p a
+    → (P : Point) × (now.sum ≡ short P)
+      × Holds P a base_spot (136 * ones now.i) (128 * ones now.i)
+          ((now.args.k + eights) / 256 ^ (32 - now.i)) ((now.args.s + wide_eights) / 256 ^ (32 - now.i));
+}

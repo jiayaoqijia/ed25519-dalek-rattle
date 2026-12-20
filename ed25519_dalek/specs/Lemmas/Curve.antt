@@ -1,0 +1,501 @@
+-- Copyright 2026 The ed25519-dalek-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The points of the curve are a group.
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌
+from Rattle.ed25519_dalek.specs use d, p, sub
+from Rattle.ed25519_dalek.specs.Lemmas.Field use
+    Same, Zero, added, borrow, by_ring, cancel, change, is_over, is_sub, minus, multiplied, no_square, over, over-small,
+    over-times, product-ne, root-is, root_of_minus_1, same_numbers, sub-small, var
+from std.Path use ap, ap₂, refl, sym, ◌∙◌, ◌≡◌
+
+-- The curve's equation.
+abbrev pub On : (x y : ℕ) → Type 0
+On x y = Same (y * y) (1 + x * x + d * x * x * y * y)
+
+abbrev left_of : (y : ℕ) → ℕ
+left_of y = y * y
+
+abbrev right_of : (e x y : ℕ) → ℕ
+right_of e x y = 1 + x * x + e * x * x * y * y
+
+-- The multiple of the equation of point 1 in `associative_x`.
+abbrev more_x1 : (e x1 y1 x2 y2 x3 y3 : ℕ) → ℕ
+more_x1 e x1 y1 x2 y2 x3 y3 =
+    e * (x2 * (y2 * (y3 * (x2 * (y1 * (x2 * (y2 * (e * (y2 * (x3 * (x2 * y3 + y2 * x3))) + y3 * y3) + x2 * x3 *
+    y3)) + x1 * y2 * y2 * y3 * y3) + x1 * y2 * y2 * y2 * x3 * y3))))
+
+abbrev less_x1 : (e x1 y1 x2 y2 x3 y3 : ℕ) → ℕ
+less_x1 e x1 y1 x2 y2 x3 y3 =
+    e * (x2 * (y2 * (x2 * (y2 * (x3 * (x1 * (x2 * (e * (y2 * (y3 * (x2 * x3 + y2 * y3))) + x3 * x3 + 1)) + y1 * (y2
+    * (x3 * x3 + 1))) + y3 * (x1 * y2 + y1 * x2)) + x1 * x2 * x2 * x3 * x3 * y3) + y1 * y2 * y2 * y2 * x3 * x3 *
+    y3)))
+
+-- The multiple of the equation of point 2 in `associative_x`.
+abbrev more_x2 : (e x1 y1 x2 y2 x3 y3 : ℕ) → ℕ
+more_x2 e x1 y1 x2 y2 x3 y3 =
+    x3 * (x1 * (x3 * (y3 * (e * (y3 * (x1 * (y1 * (x2 * (e * x2 * y2 * x3 + y3) + y2 * x3) + x1 * (x2 * x3 + y2 *
+    y3)) + x2 * (x3 * (e * y1 * y1 * y2 * y2 + 1)) + y2 * y3) + x2 * (x2 * (y2 * (x1 * x1 + 1)))) + x1 * (x1 * y2 +
+    y1 * x2) + y2) + x3 * (x1 * (x1 * x2 + y1 * y2) + x2)) + x2 * (y3 * (y3 * (e * (y2 * (y2 * (x1 * x1 + 1))) + y1
+    * y1)) + x1 * x1 + 1) + x1 * y1 * y2) + y1 * (y2 * (y3 * (e * (y1 * (y1 * (x2 * (x2 * y3 + y2 * x3))) + x3 * x3
+    * y3) + y1 * y1 * y3) + x3 * x3 + 1) + x2 * (x3 * (y3 * (e * y3 * y3 + 1))))) + y3 * (x1 * (y2 * (x1 * x1 + y1
+    * y1 * y3 * y3 + 1) + x1 * y1 * x2) + y1 * (x2 * (y1 * y1 * y3 * y3 + 1)))
+
+abbrev less_x2 : (e x1 y1 x2 y2 x3 y3 : ℕ) → ℕ
+less_x2 e x1 y1 x2 y2 x3 y3 =
+    y1 * (x3 * (y3 * (y2 * (e * (x2 * (x1 * (x3 * (e * (y3 * (y3 * (x1 * y2 + y1 * x2))) + x1 * y2 + y1 * x2) + y3
+    * (x1 * x2 + y1 * y2)) + x2 * y3 + y2 * x3) + y1 * (x3 * (y3 * (x1 * y3 + y1 * x3)))) + x1 * (x1 * y3 + y1 *
+    x3) + y3) + y1 * (x2 * (x3 * (e * (y3 * (x1 * x3 + y1 * y3)) + y1)))) + y1 * (x1 * (x2 * (x3 * x3 + 1)) + y1 *
+    (y2 * (x3 * x3 + 1)))) + y3 * (x2 * (y3 * (y3 * (x1 * x1 + 1)) + y1 * y1) + x1 * y1 * y2)) + x1 * (y3 * (y3 *
+    (x1 * (x1 * (x2 * x3 + y2 * y3)) + x2 * x3 + y2 * y3)))
+
+-- The multiple of the equation of point 3 in `associative_x`.
+abbrev more_x3 : (e x1 y1 x2 y2 x3 y3 : ℕ) → ℕ
+more_x3 e x1 y1 x2 y2 x3 y3 =
+    y1 * (x2 * (y1 * (x2 * (x1 * (y2 * (y3 * (e * 1 + 1)) + x2 * x3) + y1 * (x2 * y3 + y2 * x3)) + x1 * x3 + y1 *
+    y3) + y2 * (y2 * (y3 * (x1 * (x1 * (e * 1 + 1)) + 1)))) + y2 * (x3 * (y2 * (y2 * (x1 * x1 + 1)) + y1 * y1) + x1
+    * y1 * y3)) + x1 * (y2 * (y2 * (x1 * (x1 * (x2 * x3 + y2 * y3)) + x2 * x3 + y2 * y3)))
+
+abbrev less_x3 : (e x1 y1 x2 y2 x3 y3 : ℕ) → ℕ
+less_x3 e x1 y1 x2 y2 x3 y3 =
+    x1 * (x2 * (x3 * (x1 * (x2 * (y1 * (y2 * (e * 1 + 1)) + x1 * x2) + x1) + y1 * (y1 * (y2 * (y2 * (e * 1 + 1))))
+    + x2 * x2 + 1) + y3 * (x1 * (y1 * (x2 * x2 + 1) + x1 * x2 * y2) + x2 * y2)) + y2 * (y3 * (x1 * x1 + y1 * y1 *
+    y2 * y2 + 1) + x1 * y1 * x3)) + y1 * (x2 * (y3 * (y1 * y1 * y2 * y2 + x2 * x2 + 1) + x2 * y2 * x3) + y2 * (x3 *
+    (y1 * y1 * y2 * y2 + 1)))
+
+-- The multiple of the equation of point 1 in `associative_y`.
+abbrev more_y1 : (e x1 y1 x2 y2 x3 y3 : ℕ) → ℕ
+more_y1 e x1 y1 x2 y2 x3 y3 =
+    e * (x2 * (y2 * (y3 * (x2 * (x1 * (x2 * (y2 * (e * (y2 * (x3 * (x2 * y3 + y2 * x3))) + y3 * y3) + x2 * x3 *
+    y3)) + y1 * y2 * y2 * y3 * y3) + y1 * y2 * y2 * y2 * x3 * y3))))
+
+abbrev less_y1 : (e x1 y1 x2 y2 x3 y3 : ℕ) → ℕ
+less_y1 e x1 y1 x2 y2 x3 y3 =
+    e * (x2 * (y2 * (x2 * (y2 * (x3 * (y1 * (x2 * (e * (y2 * (y3 * (x2 * x3 + y2 * y3))) + x3 * x3 + 1)) + x1 * (y2
+    * (x3 * x3 + 1))) + y3 * (x1 * x2 + y1 * y2)) + y1 * x2 * x2 * x3 * x3 * y3) + x1 * y2 * y2 * y2 * x3 * x3 *
+    y3)))
+
+-- The multiple of the equation of point 2 in `associative_y`.
+abbrev more_y2 : (e x1 y1 x2 y2 x3 y3 : ℕ) → ℕ
+more_y2 e x1 y1 x2 y2 x3 y3 =
+    x3 * (x1 * (x3 * (y3 * (e * (y3 * (x1 * (y1 * (x2 * (e * x2 * y2 * y3 + x3) + y2 * y3) + x1 * (x2 * y3 + y2 *
+    x3)) + x2 * (y3 * (e * y1 * y1 * y2 * y2 + 1)) + y2 * x3) + y1 * (x2 * (y2 * (x1 * x2 + y1 * y2)))) + x1 * (x1
+    * x2 + y1 * y2) + x2) + x3 * (x1 * (x1 * y2 + y1 * x2) + y2)) + y2 * (y1 * (y3 * (y3 * (e * (x2 * (x1 * y2 + y1
+    * x2)) + y1))) + x1 * x1 + 1) + x1 * y1 * x2) + y1 * (x2 * (y3 * (e * (y2 * (x2 * x3 + y2 * y3) + x3 * x3 * y3)
+    + y1 * y1 * y3) + x3 * x3 + 1) + y2 * (x3 * (y3 * (e * y3 * y3 + 1))))) + y3 * (x1 * (x2 * (x1 * x1 + y1 * y1 *
+    y3 * y3 + 1) + x1 * y1 * y2) + y1 * (y2 * (y1 * y1 * y3 * y3 + 1)))
+
+abbrev less_y2 : (e x1 y1 x2 y2 x3 y3 : ℕ) → ℕ
+less_y2 e x1 y1 x2 y2 x3 y3 =
+    y3 * (x3 * (x2 * (e * (y2 * (x1 * (x3 * (y2 * (x1 * (e * y1 * x3 * y3 + x1) + 1) + e * y1 * y1 * x2 * x3 * y3)
+    + x2 * (y3 * (x1 * x1 + 1))) + y1 * (y1 * (y1 * (x2 * x3 + y2 * y3)))) + y1 * (y1 * (x3 * (y3 * (x1 * y3 + y1 *
+    x3))))) + y1 * (x1 * (x1 * y3 + y1 * x3) + y3)) + y2 * (y3 * (x1 * (e * y1 * y1 * x3 * x3 + x1 * x1 + 1) + e *
+    y1 * y1 * y1 * x3 * y3) + y1 * y1 * y1 * x3)) + x1 * (x2 * (y3 * (y3 * (x1 * x1 + 1)) + y1 * y1) + x1 * y1 * y2
+    * y3 * y3) + y1 * (y2 * (y1 * y1 + y3 * y3))) + y1 * (y1 * (x3 * (x1 * (y2 * (x3 * x3 + 1)) + y1 * (x2 * (x3 *
+    x3 + 1)))))
+
+-- The multiple of the equation of point 3 in `associative_y`.
+abbrev more_y3 : (e x1 y1 x2 y2 x3 y3 : ℕ) → ℕ
+more_y3 e x1 y1 x2 y2 x3 y3 =
+    y1 * (x2 * (y1 * (x2 * (x1 * (y2 * (x3 * (e * 1 + 1)) + x2 * y3) + y1 * (x2 * x3 + y2 * y3)) + x1 * y3 + y1 *
+    x3) + y2 * (y2 * (x3 * (x1 * (x1 * (e * 1 + 1)) + 1)))) + y2 * (y3 * (y2 * (y2 * (x1 * x1 + 1)) + y1 * y1) + x1
+    * y1 * x3)) + x1 * (y2 * (y2 * (x1 * (x1 * (x2 * y3 + y2 * x3)) + x2 * y3 + y2 * x3)))
+
+abbrev less_y3 : (e x1 y1 x2 y2 x3 y3 : ℕ) → ℕ
+less_y3 e x1 y1 x2 y2 x3 y3 =
+    x1 * (x2 * (y3 * (x1 * (x2 * (y1 * (y2 * (e * 1 + 1)) + x1 * x2) + x1) + y1 * (y1 * (y2 * (y2 * (e * 1 + 1))))
+    + x2 * x2 + 1) + x3 * (x1 * (y1 * (x2 * x2 + 1) + x1 * x2 * y2) + x2 * y2)) + y2 * (x3 * (x1 * x1 + y1 * y1 *
+    y2 * y2 + 1) + x1 * y1 * y3)) + y1 * (x2 * (x3 * (y1 * y1 * y2 * y2 + x2 * x2 + 1) + x2 * y2 * y3) + y2 * (y3 *
+    (y1 * y1 * y2 * y2 + 1)))
+
+associative_x : (e x1 y1 x2 y2 x3 y3 : ℕ)
+    → Same (left_of y1) (right_of e x1 y1) → Same (left_of y2) (right_of e x2 y2)
+    → Same (left_of y3) (right_of e x3 y3)
+    → let t12 = e * x1 * x2 * y1 * y2 in
+      let t23 = e * x2 * x3 * y2 * y3 in
+      let a = x1 * y2 + y1 * x2 in
+      let b = y1 * y2 + x1 * x2 in
+      let f = 1 + t12 in
+      let g = 1 + minus t12 in
+      let h = x2 * y3 + y2 * x3 in
+      let i = y2 * y3 + x2 * x3 in
+      let j = 1 + t23 in
+      let k = 1 + minus t23 in
+      Same ((a * y3 * g + b * x3 * f) * (j * k + e * x1 * h * y1 * i))
+        ((x1 * i * j + y1 * h * k) * (f * g + e * a * x3 * b * y3))
+associative_x e x1 y1 x2 y2 x3 y3 one two three =
+    borrow _ _ _ _
+      (added _ _ _ _
+        (added _ _ _ _
+          (change _ _ (more_x1 e x1 y1 x2 y2 x3 y3) (less_x1 e x1 y1 x2 y2 x3 y3) one)
+          (change _ _ (more_x2 e x1 y1 x2 y2 x3 y3) (less_x2 e x1 y1 x2 y2 x3 y3) two))
+        (change _ _ (more_x3 e x1 y1 x2 y2 x3 y3) (less_x3 e x1 y1 x2 y2 x3 y3) three))
+      (by_ring (reify var) refl)
+
+associative_y : (e x1 y1 x2 y2 x3 y3 : ℕ)
+    → Same (left_of y1) (right_of e x1 y1) → Same (left_of y2) (right_of e x2 y2)
+    → Same (left_of y3) (right_of e x3 y3)
+    → let t12 = e * x1 * x2 * y1 * y2 in
+      let t23 = e * x2 * x3 * y2 * y3 in
+      let a = x1 * y2 + y1 * x2 in
+      let b = y1 * y2 + x1 * x2 in
+      let f = 1 + t12 in
+      let g = 1 + minus t12 in
+      let h = x2 * y3 + y2 * x3 in
+      let i = y2 * y3 + x2 * x3 in
+      let j = 1 + t23 in
+      let k = 1 + minus t23 in
+      Same ((b * y3 * f + a * x3 * g) * (j * k + minus (e * x1 * h * y1 * i)))
+        ((y1 * i * j + x1 * h * k) * (f * g + minus (e * a * x3 * b * y3)))
+associative_y e x1 y1 x2 y2 x3 y3 one two three =
+    borrow _ _ _ _
+      (added _ _ _ _
+        (added _ _ _ _
+          (change _ _ (more_y1 e x1 y1 x2 y2 x3 y3) (less_y1 e x1 y1 x2 y2 x3 y3) one)
+          (change _ _ (more_y2 e x1 y1 x2 y2 x3 y3) (less_y2 e x1 y1 x2 y2 x3 y3) two))
+        (change _ _ (more_y3 e x1 y1 x2 y2 x3 y3) (less_y3 e x1 y1 x2 y2 x3 y3) three))
+      (by_ring (reify var) refl)
+
+-- `associative_x` with the sum on its right side turned round.
+turned_x : (e x1 y1 x2 y2 x3 y3 : ℕ)
+    → Same (left_of y1) (right_of e x1 y1) → Same (left_of y2) (right_of e x2 y2)
+    → Same (left_of y3) (right_of e x3 y3)
+    → let t12 = e * x1 * x2 * y1 * y2 in
+      let t23 = e * x2 * x3 * y2 * y3 in
+      let a = x1 * y2 + y1 * x2 in
+      let b = y1 * y2 + x1 * x2 in
+      let f = 1 + t12 in
+      let g = 1 + minus t12 in
+      let h = x2 * y3 + y2 * x3 in
+      let i = y2 * y3 + x2 * x3 in
+      let j = 1 + t23 in
+      let k = 1 + minus t23 in
+      Same ((a * y3 * g + b * x3 * f) * (j * k + e * h * x1 * i * y1))
+        ((h * y1 * k + i * x1 * j) * (f * g + e * a * x3 * b * y3))
+turned_x e x1 y1 x2 y2 x3 y3 one two three =
+    ap (λ x. x % p) omega ∙ associative_x e x1 y1 x2 y2 x3 y3 one two three ∙ ap (λ x. x % p) omega
+
+-- `associative_y` with the sum on its right side turned round.
+turned_y : (e x1 y1 x2 y2 x3 y3 : ℕ)
+    → Same (left_of y1) (right_of e x1 y1) → Same (left_of y2) (right_of e x2 y2)
+    → Same (left_of y3) (right_of e x3 y3)
+    → let t12 = e * x1 * x2 * y1 * y2 in
+      let t23 = e * x2 * x3 * y2 * y3 in
+      let a = x1 * y2 + y1 * x2 in
+      let b = y1 * y2 + x1 * x2 in
+      let f = 1 + t12 in
+      let g = 1 + minus t12 in
+      let h = x2 * y3 + y2 * x3 in
+      let i = y2 * y3 + x2 * x3 in
+      let j = 1 + t23 in
+      let k = 1 + minus t23 in
+      Same ((b * y3 * f + a * x3 * g) * (j * k + minus (e * h * x1 * i * y1)))
+        ((i * y1 * j + h * x1 * k) * (f * g + minus (e * a * x3 * b * y3)))
+turned_y e x1 y1 x2 y2 x3 y3 one two three =
+    ap (λ x. x % p) omega ∙ associative_y e x1 y1 x2 y2 x3 y3 one two three ∙ ap (λ x. x % p) omega
+
+-- ---- Points
+
+-- A point (x, y).
+pub record Spot : Type 0 where
+  pub x : ℕ
+  pub y : ℕ
+
+pub record Fine (a : Spot) : Type 0 where
+  pub x_small : a.x < p
+  pub y_small : a.y < p
+  pub on : On a.x a.y
+
+abbrev pub spot : (x y : ℕ) → Spot
+spot x y = record { x = x; y = y }
+
+abbrev pub zero_spot : Spot
+zero_spot = record { x = 0; y = 1 }
+
+abbrev cross : (a b : Spot) → ℕ
+cross a b = d * a.x * b.x * a.y * b.y
+
+-- The sum of two points, by the curve's law of addition.
+unfoldable pub join : (a b : Spot) → Spot
+join a b = record
+  { x = over (a.x * b.y + a.y * b.x) (1 + cross a b);
+    y = over (a.y * b.y + a.x * b.x) (1 + minus (cross a b)) }
+
+-- ---- No denominator is 0
+
+-- With i^2 = -1 and t^2 = 1, where t is d x1 x2 y1 y2.
+squares : (e i x1 y1 x2 y2 m : ℕ) → Same (i * i) (p - 1)
+    → Same (e * x1 * x2 * y1 * y2 * (e * x1 * x2 * y1 * y2)) 1
+    → Same (left_of y1) (right_of e x1 y1) → Same (left_of y2) (right_of e x2 y2)
+    → Same (m * m) 1
+    → let u = x1 * y1 * (i * x2 + m * y2) in
+      let v = i * x1 + m * (e * x1 * x2 * y1 * y2) * y1 in
+      Same (e * (u * u)) (v * v)
+squares e i x1 y1 x2 y2 m root one first second sign =
+    let D = e * x1 * x1 * y1 * y1 in
+    let t = e * x1 * x2 * y1 * y2 in
+    borrow _ _ _ _
+      (added _ _ _ _
+        (added _ _ _ _ (change (i * i) (p - 1) (D * x2 * x2) (x1 * x1) root)
+          (change (m * m) 1 (D * y2 * y2) (t * t * y1 * y1) sign))
+        (added _ _ _ _ (change (t * t) 1 1 (y1 * y1) one)
+          (added _ _ _ _ (change _ _ 0 1 first) (change _ _ D 0 second))))
+      (by_ring (reify var) refl)
+
+-- d x1 x2 y1 y2 is neither 1 nor -1 for points on the curve.
+never : (x1 y1 x2 y2 : ℕ) → On x1 y1 → On x2 y2
+    → ¬ Same (d * x1 * x2 * y1 * y2 * (d * x1 * x2 * y1 * y2)) 1
+never x1 y1 x2 y2 first second one =
+    let i = root_of_minus_1 in
+    let t = d * x1 * x2 * y1 * y2 in
+    let u = x1 * y1 * (i * x2 + 1 * y2) in
+    let w = x1 * y1 * (i * x2 + (p - 1) * y2) in
+    let u_zero : Same u 0 = no_square u _ (squares d i x1 y1 x2 y2 1 root-is one first second refl) in
+    let w_zero : Same w 0 = no_square w _ (squares d i x1 y1 x2 y2 (p - 1) root-is one first second refl) in
+    let twice : Same (t * 2) (d * x2 * (u + minus w)) = by_ring (reify var) refl in
+    let t_zero : Same (t * 2) 0 =
+      twice
+      ∙ multiplied (d * x2) (d * x2) _ 0 refl (added _ 0 _ 0 u_zero (multiplied (p - 1) (p - 1) _ 0 refl w_zero))
+      ∙ ap (λ x. x % p) {y = 0} omega in
+    let four : Same 4 0 =
+      multiplied 4 4 1 (t * t) refl (sym one) ∙ ap (λ x. x % p) {y = t * 2 * (t * 2)} omega
+      ∙ multiplied _ 0 _ 0 t_zero t_zero in
+    omega four
+
+-- Both denominators of the sum of two points.
+pub under : (a b : Spot) → Fine a → Fine b → ¬ Zero (1 + cross a b) × ¬ Zero (1 + minus (cross a b))
+under a b one other = (first, second)
+  where
+    first : ¬ Zero (1 + cross a b)
+    first zero_it =
+        let t = cross a b in
+        let it : Same t (p - 1) = omega only zero_it in
+        never a.x a.y b.x b.y one.on other.on (multiplied t (p - 1) t (p - 1) it it)
+
+    second : ¬ Zero (1 + minus (cross a b))
+    second zero_it =
+        let t = cross a b in
+        let it : Same t 1 = omega only zero_it in
+        never a.x a.y b.x b.y one.on other.on (multiplied t 1 t 1 it it)
+
+-- ---- The sum is on the curve
+
+pub join-x : (a b : Spot) → Fine a → Fine b → Same ((join a b).x * (1 + cross a b)) (a.x * b.y + a.y * b.x)
+unfolding join
+join-x a b one other = over-times _ _ (under a b one other).0
+
+pub join-y : (a b : Spot) → Fine a → Fine b
+    → Same ((join a b).y * (1 + minus (cross a b))) (a.y * b.y + a.x * b.x)
+unfolding join
+join-y a b one other = over-times _ _ (under a b one other).1
+
+closed : (e x1 y1 x2 y2 : ℕ)
+    → Same (left_of y1) (right_of e x1 y1) → Same (left_of y2) (right_of e x2 y2)
+    → let t = e * x1 * x2 * y1 * y2 in
+      let a = x1 * y2 + y1 * x2 in
+      let b = y1 * y2 + x1 * x2 in
+      let f = 1 + t in
+      let g = 1 + minus t in
+      Same (b * b * (f * f)) (f * f * (g * g) + a * a * (g * g) + e * (a * a) * (b * b))
+closed e x1 y1 x2 y2 first second =
+    borrow _ _ _ _ (added _ _ _ _
+      (change _ _
+        (x2 * (x2 * (y2 * (y2 * (e * (y1 * (y1 * (x2 * (x2 * (e * (y2 * (y2 * (e * x1 * x1 + 1))) + 1)))) + x1 * x1
+        * y2 * y2) + 2 * y2 * y2)) + x2 * x2)) + y2 * y2 * y2 * y2)
+        (x2 * (x2 * (y2 * (y2 * (e * (x2 * (x2 * (y2 * (y2 * (e * (x1 * x1 + 1) + 2)) + x1 * x1)) + y1 * y1 * y2 *
+        y2 + 2) + x2 * 2 * x2 + 4))))) first)
+      (change _ _
+        (y2 * (y2 * (x2 * (x2 * (e * (x1 * (x1 * (x1 * x1 + 2)) + y1 * y1 * y1 * y1 + 1) + x1 * 2 * x1 + 2)) + x1 *
+        x1 + 1)) + y1 * y1 * x2 * x2 + 1)
+        (x2 * (x2 * (y1 * (y1 * (y2 * (y2 * (e * 2 + 2)))) + x1 * x1 + 1)) + y1 * y1 * y2 * y2) second))
+      (by_ring (reify var) refl)
+
+join-small : (a b : Spot) → ((join a b).x < p) × ((join a b).y < p)
+unfolding join
+join-small a b = (over-small _ _, over-small _ _)
+
+pub join-fine : (a b : Spot) → Fine a → Fine b → Fine (join a b)
+join-fine a b one other = record { x_small = (join-small a b).0; y_small = (join-small a b).1; on = on }
+  where
+    on : On (join a b).x (join a b).y
+    on =
+        let x = (join a b).x in
+        let y = (join a b).y in
+        let f = 1 + cross a b in
+        let g = 1 + minus (cross a b) in
+        let n = a.x * b.y + a.y * b.x in
+        let m = a.y * b.y + a.x * b.x in
+        let (f_there, g_there) = under a b one other in
+        let fg = product-ne f g f_there g_there in
+        let is_x = join-x a b one other in
+        let is_y = join-y a b one other in
+        let xx = multiplied _ _ _ _ is_x is_x in
+        let yy = multiplied _ _ _ _ is_y is_y in
+        let start : Same (y * y * (f * g * (f * g))) (y * g * (y * g) * (f * f)) = by_ring (reify var) refl in
+        let end : Same (f * f * (g * g) + x * f * (x * f) * (g * g) + d * (x * f * (x * f)) * (y * g * (y * g)))
+            ((1 + x * x + d * x * x * y * y) * (f * g * (f * g))) =
+          by_ring (reify var) refl in
+        cancel (y * y) (1 + x * x + d * x * x * y * y) (f * g * (f * g)) (product-ne _ _ fg fg)
+          (start ∙ multiplied _ (m * m) _ _ yy refl ∙ closed d a.x a.y b.x b.y one.on other.on
+            ∙ added _ _ _ _ (added _ _ _ _ refl (multiplied _ _ _ _ (sym xx) refl))
+                (multiplied _ _ _ _ (multiplied _ _ _ _ refl (sym xx)) (sym yy))
+            ∙ end)
+
+-- ---- The laws of a group
+
+pub join-commutative : (a b : Spot) → join a b ≡ join b a
+unfolding join
+join-commutative a b =
+    let top_x : a.x * b.y + a.y * b.x ≡ b.x * a.y + b.y * a.x = omega in
+    let top_y : a.y * b.y + a.x * b.x ≡ b.y * a.y + b.x * a.x = omega in
+    let under_both : cross a b ≡ cross b a = omega in
+    ap₂ spot (ap₂ over top_x (ap (λ t. 1 + t) under_both)) (ap₂ over top_y (ap (λ t. 1 + minus t) under_both))
+
+-- The sum of q and c, where q is the fractions n / f and m / g.
+record Cleared (q c : Spot) (f g n m : ℕ) : Type 0 where
+  under_x : Same (f * g * (1 + cross q c)) (f * g + d * n * c.x * m * c.y)
+  under_y : Same (f * g * (1 + minus (cross q c))) (f * g + minus (d * n * c.x * m * c.y))
+  is_x : Same ((join q c).x * (f * g + d * n * c.x * m * c.y)) (n * c.y * g + m * c.x * f)
+  is_y : Same ((join q c).y * (f * g + minus (d * n * c.x * m * c.y))) (m * c.y * f + n * c.x * g)
+
+cleared : (q c : Spot) (f g n m : ℕ) → Fine q → Fine c → Same (q.x * f) n → Same (q.y * g) m
+    → Cleared q c f g n m
+cleared q c f g n m one other is_n is_m =
+    record { under_x = first; under_y = second; is_x = third; is_y = fourth }
+  where
+    both : Same (d * (q.x * f) * c.x * (q.y * g) * c.y) (d * n * c.x * m * c.y)
+    both = multiplied _ _ _ _ (multiplied _ _ _ _ (multiplied _ _ _ _ (multiplied d d _ _ refl is_n) refl) is_m) refl
+
+    first : Same (f * g * (1 + cross q c)) (f * g + d * n * c.x * m * c.y)
+    first =
+        let start : Same (f * g * (1 + cross q c)) (f * g + d * (q.x * f) * c.x * (q.y * g) * c.y) =
+          by_ring (reify var) refl in
+        start ∙ added _ _ _ _ refl both
+
+    second : Same (f * g * (1 + minus (cross q c))) (f * g + minus (d * n * c.x * m * c.y))
+    second =
+        let start : Same (f * g * (1 + minus (cross q c))) (f * g + minus (d * (q.x * f) * c.x * (q.y * g) * c.y)) =
+          by_ring (reify var) refl in
+        start ∙ added _ _ _ _ refl (multiplied (p - 1) (p - 1) _ _ refl both)
+
+    third : Same ((join q c).x * (f * g + d * n * c.x * m * c.y)) (n * c.y * g + m * c.x * f)
+    third =
+        let x = (join q c).x in
+        let turn : Same (x * (f * g * (1 + cross q c))) (f * g * (x * (1 + cross q c))) = by_ring (reify var) refl in
+        let end : Same (f * g * (q.x * c.y + q.y * c.x)) (q.x * f * c.y * g + q.y * g * c.x * f) =
+          by_ring (reify var) refl in
+        multiplied x x _ _ refl (sym first) ∙ turn ∙ multiplied (f * g) (f * g) _ _ refl (join-x q c one other) ∙ end
+          ∙ added _ _ _ _ (multiplied _ _ _ _ (multiplied _ _ _ _ is_n refl) refl)
+              (multiplied _ _ _ _ (multiplied _ _ _ _ is_m refl) refl)
+
+    fourth : Same ((join q c).y * (f * g + minus (d * n * c.x * m * c.y))) (m * c.y * f + n * c.x * g)
+    fourth =
+        let y = (join q c).y in
+        let turn : Same (y * (f * g * (1 + minus (cross q c)))) (f * g * (y * (1 + minus (cross q c)))) =
+          by_ring (reify var) refl in
+        let end : Same (f * g * (q.y * c.y + q.x * c.x)) (q.y * g * c.y * f + q.x * f * c.x * g) =
+          by_ring (reify var) refl in
+        multiplied y y _ _ refl (sym second) ∙ turn ∙ multiplied (f * g) (f * g) _ _ refl (join-y q c one other) ∙ end
+          ∙ added _ _ _ _ (multiplied _ _ _ _ (multiplied _ _ _ _ is_m refl) refl)
+              (multiplied _ _ _ _ (multiplied _ _ _ _ is_n refl) refl)
+
+-- Two fractions are the same number if they are when both are multiplied by the two denominators.
+same_fraction : (x y n m f g : ℕ) → x < p → y < p → ¬ Zero f → ¬ Zero g
+    → Same (x * f) n → Same (y * g) m → Same (n * g) (m * f)
+    → x ≡ y
+same_fraction x y n m f g small_x small_y f_there g_there is_x is_y same =
+    let one : Same (x * (f * g)) (x * f * g) = by_ring (reify var) refl in
+    let other : Same (y * g * f) (y * (f * g)) = by_ring (reify var) refl in
+    same_numbers x y small_x small_y
+      (cancel x y (f * g) (product-ne f g f_there g_there)
+        (one ∙ multiplied _ _ _ _ is_x refl ∙ same ∙ multiplied _ _ _ _ (sym is_y) refl ∙ other))
+
+not_zero : (a b : ℕ) → ¬ Zero a → Same a b → ¬ Zero b
+not_zero a b there same is = there (same ∙ is)
+
+pub join-associative : (a b c : Spot) → Fine a → Fine b → Fine c → join (join a b) c ≡ join a (join b c)
+join-associative a b c one two three =
+    let f = 1 + cross a b in
+    let g = 1 + minus (cross a b) in
+    let j = 1 + cross b c in
+    let k = 1 + minus (cross b c) in
+    let q = join a b in
+    let r = join b c in
+    let q_fine = join-fine a b one two in
+    let r_fine = join-fine b c two three in
+    let left = cleared q c f g _ _ q_fine three (join-x a b one two) (join-y a b one two) in
+    let right = cleared r a j k _ _ r_fine one (join-x b c two three) (join-y b c two three) in
+    let fg = product-ne f g (under a b one two).0 (under a b one two).1 in
+    let jk = product-ne j k (under b c two three).0 (under b c two three).1 in
+    let same_x : (join q c).x ≡ (join r a).x =
+      same_fraction _ _ _ _ _ _ (join-small q c).0 (join-small r a).0
+        (not_zero _ _ (product-ne _ _ fg (under q c q_fine three).0) left.under_x)
+        (not_zero _ _ (product-ne _ _ jk (under r a r_fine one).0) right.under_x)
+        left.is_x right.is_x
+        (turned_x d a.x a.y b.x b.y c.x c.y one.on two.on three.on) in
+    let same_y : (join q c).y ≡ (join r a).y =
+      same_fraction _ _ _ _ _ _ (join-small q c).1 (join-small r a).1
+        (not_zero _ _ (product-ne _ _ fg (under q c q_fine three).1) left.under_y)
+        (not_zero _ _ (product-ne _ _ jk (under r a r_fine one).1) right.under_y)
+        left.is_y right.is_y
+        (turned_y d a.x a.y b.x b.y c.x c.y one.on two.on three.on) in
+    ap₂ spot same_x same_y ∙ join-commutative r a
+
+pub zero-fine : Fine zero_spot
+zero-fine = record { x_small = omega; y_small = omega; on = omega }
+
+pub join-zero : (a : Spot) → Fine a → join zero_spot a ≡ a
+unfolding join
+join-zero a one =
+    let t_zero : cross zero_spot a ≡ 0 = omega in
+    let first : ¬ Zero (1 + cross zero_spot a) = omega only t_zero in
+    let second : ¬ Zero (1 + minus (cross zero_spot a)) = omega only t_zero in
+    ap₂ spot
+      (is_over a.x _ _ one.x_small first
+        (ap (λ t. a.x * (1 + t) % p) t_zero ∙ ap (λ x. x % p) {y = 0 * a.y + 1 * a.x} omega))
+      (is_over a.y _ _ one.y_small second
+        (ap (λ t. a.y * (1 + minus t) % p) t_zero ∙ ap (λ x. x % p) {y = 1 * a.y + 0 * a.x} omega))
+
+-- The point with the opposite x.
+abbrev pub opposite : Spot → Spot
+opposite a = spot (sub 0 a.x) a.y
+
+pub opposite-fine : (a : Spot) → Fine a → Fine (opposite a)
+opposite-fine a one = record { x_small = small; y_small = one.y_small; on = on }
+  where
+    small : sub 0 a.x < p
+    small = sub-small 0 a.x
+
+    on : On (sub 0 a.x) a.y
+    on =
+        let x = sub 0 a.x in
+        let square : Same (x * x) (a.x * a.x) =
+          multiplied _ _ _ _ (is_sub 0 a.x) (is_sub 0 a.x) ∙ by_ring (reify var) refl in
+        let start : Same (1 + a.x * a.x + d * a.x * a.x * a.y * a.y) (1 + a.x * a.x + d * (a.x * a.x) * a.y * a.y) =
+          by_ring (reify var) refl in
+        let end : Same (1 + x * x + d * (x * x) * a.y * a.y) (1 + x * x + d * x * x * a.y * a.y) =
+          by_ring (reify var) refl in
+        one.on ∙ start
+          ∙ added _ _ _ _ (added _ _ _ _ refl (sym square))
+              (multiplied _ _ _ _ (multiplied _ _ _ _ (multiplied d d _ _ refl (sym square)) refl) refl)
+          ∙ end
+
+pub join-opposite : (a : Spot) → Fine a → join a (opposite a) ≡ zero_spot
+unfolding join
+join-opposite a one =
+    let b = opposite a in
+    let (first, second) = under a b one (opposite-fine a one) in
+    let x = is_sub 0 a.x in
+    let b_x = 0 + minus a.x in
+    let nothing : Same (a.x * a.y + a.y * b_x) 0 = omega in
+    let top : Same 0 (a.x * a.y + a.y * b.x) = sym (added _ _ _ _ refl (multiplied a.y a.y _ _ refl x) ∙ nothing) in
+    let turned : Same (cross a b) (d * a.x * b_x * a.y * a.y) =
+      multiplied _ _ _ _ (multiplied _ _ _ _ (multiplied (d * a.x) (d * a.x) _ _ refl x) refl) refl in
+    let start : Same (1 * (1 + minus (cross a b))) (1 + minus (cross a b)) = ap (λ x. x % p) omega in
+    let middle : Same (1 + minus (d * a.x * b_x * a.y * a.y)) (a.y * a.y + a.x * b_x) =
+      borrow _ _ _ _ (change _ _ 0 1 one.on) (by_ring (reify var) refl) in
+    let bottom : Same (1 * (1 + minus (cross a b))) (a.y * a.y + a.x * b.x) =
+      start ∙ added 1 1 _ _ refl (multiplied (p - 1) (p - 1) _ _ refl turned) ∙ middle
+        ∙ added _ _ _ _ refl (multiplied a.x a.x _ _ refl (sym x)) in
+    ap₂ spot (is_over 0 _ _ omega first (ap (λ x. x % p) {y = 0} omega ∙ top)) (is_over 1 _ _ omega second bottom)

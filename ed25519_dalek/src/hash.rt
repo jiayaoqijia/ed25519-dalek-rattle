@@ -1,0 +1,21 @@
+// Copyright 2026 The ed25519-dalek-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! SHA-512 of parts that follow one another, as a number.
+
+use sha512::{SHA512_Final, SHA512_Init, SHA512_Update};
+
+use crate::bytes::load_wide;
+use crate::scalar::{Number, reduce};
+
+ghost { from Rattle.ed25519_dalek.specs use hashed };
+
+pub(crate) fn hash(first: &[u8], second: &[u8], third: &[u8]) -> Number
+    ensures { result ≡ hashed (first.now ++ second.now ++ third.now) }
+{
+    let mut state = SHA512_Init();
+    SHA512_Update(&mut state, first);
+    SHA512_Update(&mut state, second);
+    SHA512_Update(&mut state, third);
+    reduce(&SHA512_Final(&state))
+}

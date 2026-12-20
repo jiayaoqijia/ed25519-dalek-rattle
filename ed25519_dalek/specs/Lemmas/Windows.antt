@@ -1,0 +1,257 @@
+-- Copyright 2026 The ed25519-dalek-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Multiples by digits from -8 to 7, or from -128 to 127.
+--
+-- A number n is split into such digits without any carries. A constant with the digit 8 in each place is added first,
+-- and each digit of the sum then stands for 8 less than it says. Until all digits are summed, a point on the way lacks
+-- the multiple that belongs to the 8s of its digits. The lemmas here call that what it owes.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌
+from Rattle.ed25519_dalek.specs use Point, double, little_endian, neutral, plus
+from Rattle.ed25519_dalek.specs.Lemmas.Curve use
+    Fine, Spot, join, join-associative, join-commutative, join-fine, join-opposite, join-zero, opposite, opposite-fine,
+    zero-fine, zero_spot
+from Rattle.ed25519_dalek.specs.Lemmas.Multiples use Is, double-is, mult, mult-add, mult-fine, neutral-is, plus-is
+from Rattle.ed25519_dalek.specs.Lemmas.Signing use exchange
+from Rattle.ed25519_dalek.specs.Limbs use sixteen
+from native.Bool use ltb
+from native.List use get_or
+from native.Nat use div-div-eq-div-mul, mod-eq-sub-mul-div, mul-div-le, pow-suc, pow-zero
+from std.Bool use cond, false, true
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, ap₂, subst, sym, ◌∙◌, ◌≡◌
+
+-- [k]a + [l]b
+abbrev pub both : (a b : Spot) (k l : ℕ) → Spot
+both a b k l = join (mult k a) (mult l b)
+
+pub both-fine : (a b : Spot) (k l : ℕ) → Fine a → Fine b → Fine (both a b k l)
+both-fine a b k l fa fb = join-fine _ _ (mult-fine k a fa) (mult-fine l b fb)
+
+pub both-add : (a b : Spot) (k l m n : ℕ) → Fine a → Fine b
+    → join (both a b k l) (both a b m n) ≡ both a b (k + m) (l + n)
+both-add a b k l m n fa fb =
+    exchange _ _ _ _ (mult-fine k a fa) (mult-fine l b fb) (mult-fine m a fa) (mult-fine n b fb)
+      ∙ ap₂ join (sym (mult-add k m a fa)) (sym (mult-add l n b fb))
+
+pub no_multiples : (a b : Spot) → both a b 0 0 ≡ zero_spot
+unfolding mult
+no_multiples a b = join-zero zero_spot zero-fine
+
+-- The same point can be taken away on both sides.
+pub join-cancel : (s t u : Spot) → Fine s → Fine t → Fine u → join s u ≡ join t u → s ≡ t
+join-cancel s t u fs ft fu same =
+    let o = opposite u in
+    let fo = opposite-fine u fu in
+    let back : (s : Spot) → Fine s → join (join s u) o ≡ s = λ s fs.
+      join-associative s u o fs fu fo ∙ ap (join s) (join-opposite u fu) ∙ join-commutative s zero_spot
+        ∙ join-zero s fs in
+    sym (back s fs) ∙ ap (λ s. join s o) same ∙ back t ft
+
+-- s is [k]a + [l]b as soon as [c]a + [e]b is added to it.
+pub record Owes (a b s : Spot) (c e k l : ℕ) : Type 0 where
+  pub fine : Fine s
+  pub sum : join s (both a b c e) ≡ both a b k l
+
+pub owes-nothing : (a b : Spot) → Owes a b zero_spot 0 0 0 0
+owes-nothing a b =
+    record
+      { fine = zero-fine;
+        sum = ap (join zero_spot) (no_multiples a b) ∙ join-zero _ zero-fine ∙ sym (no_multiples a b) }
+
+pub owes-add : (a b s t : Spot) (c e k l c' e' k' l' : ℕ) → Fine a → Fine b → Owes a b s c e k l
+    → Owes a b t c' e' k' l'
+    → Owes a b (join s t) (c + c') (e + e') (k + k') (l + l')
+owes-add a b s t c e k l c' e' k' l' fa fb one other =
+    let first = both-fine a b c e fa fb in
+    let second = both-fine a b c' e' fa fb in
+    record
+      { fine = join-fine s t one.fine other.fine;
+        sum =
+          ap (join (join s t)) (sym (both-add a b c e c' e' fa fb))
+            ∙ exchange s t (both a b c e) (both a b c' e') one.fine other.fine first second
+            ∙ ap₂ join one.sum other.sum ∙ both-add a b k l k' l' fa fb }
+
+-- The numbers can be written in another way.
+pub owes-same : (a b s : Spot) {c e k l c' e' k' l' : ℕ} → Owes a b s c e k l → c ≡ c' → e ≡ e' → k ≡ k' → l ≡ l'
+    → Owes a b s c' e' k' l'
+owes-same a b s owes is_c is_e is_k is_l =
+    record
+      { fine = owes.fine;
+        sum = ap (join s) (sym (ap₂ (both a b) is_c is_e)) ∙ owes.sum ∙ ap₂ (both a b) is_k is_l }
+
+pub owes-paid : (a b s : Spot) (c e k l : ℕ) → Fine a → Fine b → Owes a b s c e (k + c) (l + e) → s ≡ both a b k l
+owes-paid a b s c e k l fa fb owes =
+    join-cancel s (both a b k l) (both a b c e) owes.fine (both-fine a b k l fa fb) (both-fine a b c e fa fb)
+      (owes.sum ∙ sym (both-add a b k l c e fa fb))
+
+-- ---- Digits
+
+-- A digit x stands for x - half, and it is in the place of w.
+unfoldable pub digit : (half x w : ℕ) (b : Spot) → Spot
+digit half x w b = cond (ltb x half) (opposite (mult ((half - x) * w) b)) (mult ((x - half) * w) b)
+
+split : (half x w : ℕ) → x < half → half * w ≡ (half - x) * w + x * w
+split half x w low = ap (λ n. n * w) {y = half - x + x} omega ∙ omega
+
+joined : (half x w : ℕ) → ¬ (x < half) → (x - half) * w + half * w ≡ x * w
+joined half x w high = omega only (ap (λ n. n * w) {x = x} {y = x - half + half} omega)
+
+digit-sum : (half x w : ℕ) (b : Spot) → Fine b
+    → Fine (digit half x w b) × (join (digit half x w b) (mult (half * w) b) ≡ mult (x * w) b)
+unfolding digit
+digit-sum half x w b fb =
+    let way : (x < half) ⊎ ¬ (x < half) = omega in
+    elim way [
+      | inl low ↦
+        let less : ltb x half ≡ true = grind only low in
+        let a = mult ((half - x) * w) b in
+        let fa = mult-fine ((half - x) * w) b fb in
+        let o = opposite a in
+        let fo = opposite-fine a fa in
+        let rest = mult-fine (x * w) b fb in
+        let parts : half * w ≡ (half - x) * w + x * w = split half x w low in
+        let equation : join o (mult (half * w) b) ≡ mult (x * w) b =
+          ap (λ k. join o (mult k b)) parts ∙ ap (join o) (mult-add ((half - x) * w) (x * w) b fb)
+          ∙ sym (join-associative o a (mult (x * w) b) fo fa rest)
+          ∙ ap (λ s. join s (mult (x * w) b)) (join-commutative o a ∙ join-opposite a fa)
+          ∙ join-zero (mult (x * w) b) rest in
+        subst (λ d. Fine d × (join d (mult (half * w) b) ≡ mult (x * w) b))
+          (ap (λ t. cond t o (mult ((x - half) * w) b)) (sym less)) (fo, equation)
+      | inr high ↦
+        let more : ltb x half ≡ false = grind only high in
+        let a = mult ((x - half) * w) b in
+        let fa = mult-fine ((x - half) * w) b fb in
+        let parts : (x - half) * w + half * w ≡ x * w = joined half x w high in
+        let equation : join a (mult (half * w) b) ≡ mult (x * w) b =
+          sym (mult-add ((x - half) * w) (half * w) b fb) ∙ ap (λ k. mult k b) parts in
+        subst (λ d. Fine d × (join d (mult (half * w) b) ≡ mult (x * w) b))
+          (ap (λ t. cond t (opposite (mult ((half - x) * w) b)) a) (sym more)) (fa, equation)
+    ]
+
+pub digit-fine : (half x w : ℕ) (b : Spot) → Fine b → Fine (digit half x w b)
+digit-fine half x w b fb = (digit-sum half x w b fb).0
+
+only_first : (k : ℕ) (a b : Spot) → Fine a → both a b k 0 ≡ mult k a
+unfolding mult
+only_first k a b fa = join-commutative (mult k a) zero_spot ∙ join-zero (mult k a) (mult-fine k a fa)
+
+pub only_second : (k : ℕ) (a b : Spot) → Fine b → both a b 0 k ≡ mult k b
+unfolding mult
+only_second k a b fb = join-zero (mult k b) (mult-fine k b fb)
+
+pub digit-first : (half x w : ℕ) (a b : Spot) → Fine a → Fine b → Owes a b (digit half x w a) (half * w) 0 (x * w) 0
+digit-first half x w a b fa fb =
+    let (fine, sum) = digit-sum half x w a fa in
+    let none = λ (k : ℕ). only_first k a b fa in
+    record { fine = fine; sum = ap (join (digit half x w a)) (none (half * w)) ∙ sum ∙ sym (none (x * w)) }
+
+pub digit-second : (half x w : ℕ) (a b : Spot) → Fine a → Fine b → Owes a b (digit half x w b) 0 (half * w) 0 (x * w)
+digit-second half x w a b fa fb =
+    let (fine, sum) = digit-sum half x w b fb in
+    let none = λ (k : ℕ). only_second k a b fb in
+    record { fine = fine; sum = ap (join (digit half x w b)) (none (half * w)) ∙ sum ∙ sym (none (x * w)) }
+
+-- ---- The digits of a number
+
+-- 1 in each of the first bytes
+abbrev pub ones : ℕ → ℕ
+ones zero = 0
+ones (suc i) = ones i + 256 ^ i
+
+-- The constant with an 8 for each digit of four bits, and the one with a 128 for each of eight.
+abbrev pub eights : ℕ
+eights = 0x8888888888888888 * (1 + 2 ^ 64 + 2 ^ 128 + 2 ^ 192)
+
+abbrev pub wide_eights : ℕ
+wide_eights = 0x8080808080808080 * (1 + 2 ^ 64 + 2 ^ 128 + 2 ^ 192)
+
+-- The upper and the lower halves of the first bytes of m.
+abbrev pub highs : (count m : ℕ) → ℕ
+highs zero m = 0
+highs (suc i) m = highs i m + m / 256 ^ i % 256 / 16 * 256 ^ i
+
+abbrev pub lows : (count m : ℕ) → ℕ
+lows zero m = 0
+lows (suc i) m = lows i m + m / 256 ^ i % 256 % 16 * 256 ^ i
+
+-- One byte more of a remainder.
+pub more_bytes : (m w : ℕ) → m % (w * 256) ≡ m % w + w * (m / w % 256)
+more_bytes m w =
+    let q = m / w in
+    let whole : w * q ≡ w * (256 * (q / 256) + q % 256) = ap (λ n. w * n) omega in
+    let same : w * 256 * (m / (w * 256)) ≡ w * 256 * (q / 256) =
+      ap (λ n. w * 256 * n) (sym (div-div-eq-div-mul m w 256)) in
+    omega only (mod-eq-sub-mul-div m (w * 256), mod-eq-sub-mul-div m w, same, whole, mul-div-le m w)
+
+pub both_halves : (i m : ℕ) → 16 * highs i m + lows i m ≡ m % 256 ^ i
+both_halves zero m = omega only (pow-zero 256)
+both_halves (suc i) m =
+    let w = 256 ^ i in
+    let x = m / w % 256 in
+    let parts : x * w ≡ (16 * (x / 16) + x % 16) * w = ap (λ n. n * w) omega in
+    omega only (both_halves i m, parts, more_bytes m w) ∙ ap (λ n. m % n) (sym (pow-suc 256 i))
+
+-- A byte of the 32 that a number is written in.
+pub byte_at : (count i n : ℕ) → i < count → get_or (little_endian count n) i 0 ≡ n / 256 ^ i % 256
+byte_at zero i n small = absurd omega
+byte_at (suc count) zero n small = omega only (ap (λ w. n / w % 256) (pow-zero 256))
+byte_at (suc count) (suc i) n small =
+    byte_at count i (n / 256) omega ∙ ap (λ m. m % 256) (div-div-eq-div-mul n 256 (256 ^ i))
+      ∙ ap (λ w. n / w % 256) {y = 256 ^ suc i} (omega only (pow-suc 256 i))
+
+-- 256 times the number so far, and 1.
+pub ones-next : (i : ℕ) → 256 * ones i + 1 ≡ ones (suc i)
+ones-next zero = omega only (pow-zero 256)
+ones-next (suc i) = omega only (ones-next i, pow-suc 256 i)
+
+-- The first bytes of m with one more of them.
+pub next_byte : (m j : ℕ) → m / 256 ^ j ≡ 256 * (m / 256 ^ suc j) + m / 256 ^ j % 256
+next_byte m j =
+    omega only (div-div-eq-div-mul m (256 ^ j) 256, ap (λ w. m / w) (pow-suc 256 j))
+
+-- ---- Points that owe a multiple
+
+-- P are the four numbers of such a point.
+pub record Holds (P : Point) (a b : Spot) (c e k l : ℕ) : Type 0 where
+  pub spot : Spot
+  pub is : Is P spot
+  pub owes : Owes a b spot c e k l
+
+pub holds-nothing : (a b : Spot) → Holds neutral a b 0 0 0 0
+holds-nothing a b = record { spot = zero_spot; is = neutral-is; owes = owes-nothing a b }
+
+pub holds-add : {P : Point} {a b : Spot} {c e k l : ℕ} (Q : Point) (t : Spot) {c' e' k' l' : ℕ} → Fine a → Fine b
+    → Holds P a b c e k l → Is Q t → Owes a b t c' e' k' l'
+    → Holds (plus P Q) a b (c + c') (e + e') (k + k') (l + l')
+holds-add {P} {a} {b} Q t fa fb one is_q other =
+    record
+      { spot = join one.spot t; is = plus-is P Q one.spot t one.owes.fine other.fine one.is is_q;
+        owes = owes-add a b one.spot t _ _ _ _ _ _ _ _ fa fb one.owes other }
+
+pub holds-same : {P : Point} {a b : Spot} {c e k l c' e' k' l' : ℕ} → Holds P a b c e k l
+    → c ≡ c' → e ≡ e' → k ≡ k' → l ≡ l'
+    → Holds P a b c' e' k' l'
+holds-same {P} {a} {b} it is_c is_e is_k is_l =
+    record { spot = it.spot; is = it.is; owes = owes-same a b it.spot it.owes is_c is_e is_k is_l }
+
+holds-double : {P : Point} {a b : Spot} {c e k l : ℕ} → Fine a → Fine b → Holds P a b c e k l
+    → Holds (double P) a b (2 * c) (2 * e) (2 * k) (2 * l)
+holds-double {P} {a} {b} {c} {e} {k} {l} fa fb it =
+    let s = it.spot in
+    let both_owe = owes-add a b s s c e k l c e k l fa fb it.owes it.owes in
+    record
+      { spot = join s s; is = double-is P s it.owes.fine it.is;
+        owes = owes-same a b (join s s) both_owe omega omega omega omega }
+
+pub holds-sixteen : {P : Point} {a b : Spot} {c e k l : ℕ} → Fine a → Fine b → Holds P a b c e k l
+    → Holds (sixteen P) a b (16 * c) (16 * e) (16 * k) (16 * l)
+holds-sixteen fa fb it =
+    holds-same (holds-double fa fb (holds-double fa fb (holds-double fa fb (holds-double fa fb it))))
+      omega omega omega omega
+
+pub holds-paid : {P : Point} {a b : Spot} {c e : ℕ} (k l : ℕ) → Fine a → Fine b → Holds P a b c e (k + c) (l + e)
+    → Is P (both a b k l)
+holds-paid {P} {a} {b} {c} {e} k l fa fb it =
+    subst (Is P) (owes-paid a b it.spot c e k l fa fb it.owes) it.is

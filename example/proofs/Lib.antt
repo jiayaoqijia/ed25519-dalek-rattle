@@ -1,0 +1,40 @@
+-- Copyright 2026 The ed25519-dalek-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.ed25519_dalek.specs use decompress, public_key, sign, verifies
+from Rattle.ed25519_dalek.specs.Lemmas.Signing use public_key-decodes, signatures-verify
+from Rattle.example.crate.needs use signed-unwrap-allowed-goal, signed-unwrap-receiver-allowed-goal
+from std.Bool use true
+from std.Path use ap, ap₂, ◌∙◌, ◌≡◌
+
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+
+-- A public key is a point, so `from_bytes` gives no error.
+pub signed-unwrap-receiver-allowed {𝓁} : signed-unwrap-receiver-allowed-goal {𝓁}
+signed-unwrap-receiver-allowed known bad =
+    let seed = known.args.secret.now in
+    let key : known.to_bytes-public.result ≡ public_key seed =
+      known.to_bytes-public.ensures.value ∙ known.verifying_key.ensures.value
+        ∙ ap public_key known.from_bytes-key.ensures.value in
+    let point = ap decompress key ∙ public_key-decodes seed in
+    absurd (grind only (known.from_bytes.ensures.value, bad.1, point))
+
+-- What `sign` makes is valid, so `verify` gives no error.
+pub signed-unwrap-allowed {𝓁} : signed-unwrap-allowed-goal {𝓁}
+signed-unwrap-allowed known bad =
+    let seed = known.args.secret.now in
+    let message = known.args.message.now in
+    let key : known.to_bytes-public.result ≡ public_key seed =
+      known.to_bytes-public.ensures.value ∙ known.verifying_key.ensures.value
+        ∙ ap public_key known.from_bytes-key.ensures.value in
+    let receiver : known.unwrap-receiver.result ≡ public_key seed =
+      grind only (known.from_bytes.ensures.value, known.unwrap-receiver.ensures.value, key) in
+    let signature : known.from_bytes-2.result ≡ sign seed message =
+      known.from_bytes-2.ensures.value ∙ known.to_bytes-signature.ensures.value ∙ known.sign.ensures.value
+        ∙ ap (λ seed. sign seed message) known.from_bytes-key.ensures.value in
+    let valid : verifies known.unwrap-receiver.result message known.from_bytes-2.result ≡ true =
+      ap₂ (λ key signature. verifies key message signature) receiver signature ∙ signatures-verify seed message in
+    absurd (grind only (known.verify.ensures.value, bad.1, valid))

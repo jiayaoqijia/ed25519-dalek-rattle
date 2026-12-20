@@ -1,0 +1,452 @@
+-- Copyright 2026 The ed25519-dalek-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Arithmetic modulo the order of the base point, on limbs of 42 bits.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Scalar ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use bit_and, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.ed25519_dalek.crate.needs use
+    scalar-fold_half-returns-goal, scalar-fold_last-returns-goal, scalar-fold_last-settle-requires-goal,
+    scalar-fold_wide-returns-goal, scalar-impl-Number-2-add_to_each-returns-goal, scalar-impl-Number-limbs-returns-goal,
+    scalar-mul_add-returns-goal, scalar-reduce-returns-goal, scalar-settle-returns-goal
+from Rattle.ed25519_dalek.crate.proofs.Field use congruent
+from Rattle.ed25519_dalek.specs use order
+from Rattle.ed25519_dalek.specs.Limbs use Small, limbs_42, words
+from native.Bits use bit_and-two-pow-sub-one
+from native.Nat use mod-eq_of_lt, mul-le-mul
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, sym, ◌∙◌, ◌≡◌
+
+-- C, which is the order less 2 ^ 252, and what the columns borrow.
+abbrev C0 : ℕ
+C0 = 3411763647469
+
+abbrev C1 : ℕ
+C1 = 2092548097176
+
+abbrev C2 : ℕ
+C2 = 1434244213295
+
+abbrev ROOM : ℕ
+ROOM = 77371252455336267181195264
+
+abbrev PAID : ℕ
+PAID = 77371252455318674995150848
+
+abbrev LAST : ℕ
+LAST = 19342813113816474609254400
+
+masked : (n : ℕ) → bit_and n 4398046511103 ≡ n % 2 ^ 42
+masked n = bit_and-two-pow-sub-one 42 n
+
+below : (n : ℕ) → bit_and n 4398046511103 < 4398046511104
+below n = omega only (masked n)
+
+-- ---- 2 ^ 252 is -C
+
+wide_folded : (l0 l1 l2 l3 l4 l5 h0 h1 h2 h3 h4 h5 h6 t0 t1 t2 t3 t4 t5 t6 t7 t8 : ℕ)
+    → t0 + (h0 * C0) ≡ l0 + ROOM
+    → t1 + (h1 * C0 + h0 * C1) ≡ l1 + PAID + t0 / 2 ^ 42
+    → t2 + (h2 * C0 + h1 * C1 + h0 * C2) ≡ l2 + PAID + t1 / 2 ^ 42
+    → t3 + (h3 * C0 + h2 * C1 + h1 * C2) ≡ l3 + PAID + t2 / 2 ^ 42
+    → t4 + (h4 * C0 + h3 * C1 + h2 * C2) ≡ l4 + C0 + PAID + t3 / 2 ^ 42
+    → t5 + (h5 * C0 + h4 * C1 + h3 * C2) ≡ l5 + C1 + PAID + t4 / 2 ^ 42
+    → t6 + (h6 * C0 + h5 * C1 + h4 * C2) ≡ C2 + PAID + t5 / 2 ^ 42
+    → t7 + (h6 * C1 + h5 * C2) ≡ PAID + t6 / 2 ^ 42
+    → t8 + (h6 * C2) ≡ LAST + t7 / 2 ^ 42
+    → limbs_42 (t0 % 2 ^ 42) (t1 % 2 ^ 42) (t2 % 2 ^ 42) (t3 % 2 ^ 42) (t4 % 2 ^ 42) (t5 % 2 ^ 42)
+          + limbs_42 (t6 % 2 ^ 42) (t7 % 2 ^ 42) (t8 % 2 ^ 42) (t8 / 2 ^ 42) 0 0 * 2 ^ 252
+          + order * (limbs_42 h0 h1 h2 h3 h4 h5 + h6 * 2 ^ 252)
+      ≡ limbs_42 l0 l1 l2 l3 l4 l5 + (limbs_42 h0 h1 h2 h3 h4 h5 + h6 * 2 ^ 252) * 2 ^ 252 + order * 2 ^ 168
+wide_folded l0 l1 l2 l3 l4 l5 h0 h1 h2 h3 h4 h5 h6 t0 t1 t2 t3 t4 t5 t6 t7 t8 e0 e1 e2 e3 e4 e5 e6 e7 e8 =
+    omega only (e0, e1, e2, e3, e4, e5, e6, e7, e8)
+
+pub scalar-fold_wide-returns {𝓁} : scalar-fold_wide-returns-goal {𝓁}
+scalar-fold_wide-returns known =
+    let x = known.fields_of-x in
+    let e0 : known.t0.result + (x.l6 * C0) ≡ x.l0 + ROOM =
+        omega only (known.t0.is, known.wide.ensures.value) in
+    let e1 : known.t1.result + (x.l7 * C0 + x.l6 * C1) ≡ x.l1 + PAID + known.t0.result / 2 ^ 42 =
+        omega only (known.t1.is, known.wide-2.ensures.value, known.wide-3.ensures.value) in
+    let e2 : known.t2.result + (x.l8 * C0 + x.l7 * C1 + x.l6 * C2) ≡ x.l2 + PAID + known.t1.result / 2 ^ 42 =
+        omega only (known.t2.is, known.wide-4.ensures.value, known.wide-5.ensures.value, known.wide-6.ensures.value) in
+    let e3 : known.t3.result + (x.l9 * C0 + x.l8 * C1 + x.l7 * C2) ≡ x.l3 + PAID + known.t2.result / 2 ^ 42 =
+        omega only (known.t3.is, known.wide-7.ensures.value, known.wide-8.ensures.value, known.wide-9.ensures.value) in
+    let e4 : known.t4.result + (x.l10 * C0 + x.l9 * C1 + x.l8 * C2) ≡ x.l4 + C0 + PAID + known.t3.result / 2 ^ 42 =
+        omega only (
+          known.t4.is, known.wide-10.ensures.value, known.wide-11.ensures.value, known.wide-12.ensures.value) in
+    let e5 : known.t5.result + (x.l11 * C0 + x.l10 * C1 + x.l9 * C2) ≡ x.l5 + C1 + PAID + known.t4.result / 2 ^ 42 =
+        omega only (
+          known.t5.is, known.wide-13.ensures.value, known.wide-14.ensures.value, known.wide-15.ensures.value) in
+    let e6 : known.t6.result + (x.l12 * C0 + x.l11 * C1 + x.l10 * C2) ≡ C2 + PAID + known.t5.result / 2 ^ 42 =
+        omega only (
+          known.t6.is, known.wide-16.ensures.value, known.wide-17.ensures.value, known.wide-18.ensures.value) in
+    let e7 : known.t7.result + (x.l12 * C1 + x.l11 * C2) ≡ PAID + known.t6.result / 2 ^ 42 =
+        omega only (known.t7.is, known.wide-19.ensures.value, known.wide-20.ensures.value) in
+    let e8 : known.t8.result + (x.l12 * C2) ≡ LAST + known.t7.result / 2 ^ 42 =
+        omega only (known.t8.is, known.wide-21.ensures.value, known.invariant_of-x.small) in
+    let same : limbs_42 (bit_and known.t0.result 4398046511103) (bit_and known.t1.result 4398046511103)
+          (bit_and known.t2.result 4398046511103) (bit_and known.t3.result 4398046511103)
+          (bit_and known.t4.result 4398046511103) (bit_and known.t5.result 4398046511103)
+          + limbs_42 (bit_and known.t6.result 4398046511103) (bit_and known.t7.result 4398046511103)
+              (bit_and known.t8.result 4398046511103) (known.t8.result / 2 ^ 42) 0 0 * 2 ^ 252
+          + order * (limbs_42 x.l6 x.l7 x.l8 x.l9 x.l10 x.l11 + x.l12 * 2 ^ 252)
+        ≡ known.args.x + order * 2 ^ 168 =
+        omega only (
+          masked known.t0.result, masked known.t1.result, masked known.t2.result, masked known.t3.result,
+          masked known.t4.result, masked known.t5.result, masked known.t6.result, masked known.t7.result,
+          masked known.t8.result, x.is,
+          wide_folded x.l0 x.l1 x.l2 x.l3 x.l4 x.l5 x.l6 x.l7 x.l8 x.l9 x.l10 x.l11 x.l12
+            known.t0.result known.t1.result known.t2.result known.t3.result known.t4.result known.t5.result
+            known.t6.result known.t7.result known.t8.result e0 e1 e2 e3 e4 e5 e6 e7 e8) in
+    congruent order _ _ (limbs_42 x.l6 x.l7 x.l8 x.l9 x.l10 x.l11 + x.l12 * 2 ^ 252) (2 ^ 168) same
+
+half_folded : (l0 l1 l2 l3 l4 l5 h0 h1 h2 h3 t0 t1 t2 t3 t4 t5 : ℕ)
+    → t0 + (h0 * C0) ≡ l0 + ROOM
+    → t1 + (h1 * C0 + h0 * C1) ≡ l1 + C0 + PAID + t0 / 2 ^ 42
+    → t2 + (h2 * C0 + h1 * C1 + h0 * C2) ≡ l2 + C1 + PAID + t1 / 2 ^ 42
+    → t3 + (h3 * C0 + h2 * C1 + h1 * C2) ≡ l3 + C2 + PAID + t2 / 2 ^ 42
+    → t4 + (h3 * C1 + h2 * C2) ≡ l4 + PAID + t3 / 2 ^ 42
+    → t5 + (h3 * C2) ≡ l5 + LAST + t4 / 2 ^ 42
+    → limbs_42 (t0 % 2 ^ 42) (t1 % 2 ^ 42) (t2 % 2 ^ 42) (t3 % 2 ^ 42) (t4 % 2 ^ 42) (t5 % 2 ^ 42)
+          + t5 / 2 ^ 42 * 2 ^ 252
+          + order * limbs_42 h0 h1 h2 h3 0 0
+      ≡ limbs_42 l0 l1 l2 l3 l4 l5 + limbs_42 h0 h1 h2 h3 0 0 * 2 ^ 252 + order * 2 ^ 42
+half_folded l0 l1 l2 l3 l4 l5 h0 h1 h2 h3 t0 t1 t2 t3 t4 t5 e0 e1 e2 e3 e4 e5 = omega only (e0, e1, e2, e3, e4, e5)
+
+pub scalar-fold_half-returns {𝓁} : scalar-fold_half-returns-goal {𝓁}
+scalar-fold_half-returns known =
+    let x = known.fields_of-x in
+    let e0 : known.t0.result + (x.h0 * C0) ≡ x.l0 + ROOM =
+        omega only (known.t0.is, known.wide.ensures.value) in
+    let e1 : known.t1.result + (x.h1 * C0 + x.h0 * C1) ≡ x.l1 + C0 + PAID + known.t0.result / 2 ^ 42 =
+        omega only (known.t1.is, known.wide-2.ensures.value, known.wide-3.ensures.value) in
+    let e2 : known.t2.result + (x.h2 * C0 + x.h1 * C1 + x.h0 * C2) ≡ x.l2 + C1 + PAID + known.t1.result / 2 ^ 42 =
+        omega only (known.t2.is, known.wide-4.ensures.value, known.wide-5.ensures.value, known.wide-6.ensures.value) in
+    let e3 : known.t3.result + (x.h3 * C0 + x.h2 * C1 + x.h1 * C2) ≡ x.l3 + C2 + PAID + known.t2.result / 2 ^ 42 =
+        omega only (known.t3.is, known.wide-7.ensures.value, known.wide-8.ensures.value, known.wide-9.ensures.value) in
+    let e4 : known.t4.result + (x.h3 * C1 + x.h2 * C2) ≡ x.l4 + PAID + known.t3.result / 2 ^ 42 =
+        omega only (
+          known.t4.is, known.wide-10.ensures.value, known.wide-11.ensures.value, known.invariant_of-x.small) in
+    let e5 : known.t5.result + (x.h3 * C2) ≡ x.l5 + LAST + known.t4.result / 2 ^ 42 =
+        omega only (known.t5.is, known.wide-12.ensures.value, known.invariant_of-x.small) in
+    let same : limbs_42 (bit_and known.t0.result 4398046511103) (bit_and known.t1.result 4398046511103)
+          (bit_and known.t2.result 4398046511103) (bit_and known.t3.result 4398046511103)
+          (bit_and known.t4.result 4398046511103) (bit_and known.t5.result 4398046511103)
+          + known.t5.result / 2 ^ 42 * 2 ^ 252 + order * limbs_42 x.h0 x.h1 x.h2 x.h3 0 0
+        ≡ known.args.x + order * 2 ^ 42 =
+        omega only (
+          masked known.t0.result, masked known.t1.result, masked known.t2.result, masked known.t3.result,
+          masked known.t4.result, masked known.t5.result, x.is,
+          half_folded x.l0 x.l1 x.l2 x.l3 x.l4 x.l5 x.h0 x.h1 x.h2 x.h3
+            known.t0.result known.t1.result known.t2.result known.t3.result known.t4.result known.t5.result
+            e0 e1 e2 e3 e4 e5) in
+    known.fold_last.ensures.value ∙ congruent order _ _ (limbs_42 x.h0 x.h1 x.h2 x.h3 0 0) (2 ^ 42) same
+
+last_folded : (l0 l1 l2 l3 l4 l5 g t0 t1 t2 t3 t4 t5 : ℕ)
+    → t0 + g * C0 ≡ l0 + C0 + ROOM
+    → t1 + g * C1 ≡ l1 + C1 + PAID + t0 / 2 ^ 42
+    → t2 + g * C2 ≡ l2 + C2 + PAID + t1 / 2 ^ 42
+    → t3 ≡ l3 + 8796093022208 + t2 / 2 ^ 42
+    → t4 ≡ l4 + 4398046511098 + t3 / 2 ^ 42
+    → t5 ≡ l5 + 4398046511103 + t4 / 2 ^ 42
+    → limbs_42 (t0 % 2 ^ 42) (t1 % 2 ^ 42) (t2 % 2 ^ 42) (t3 % 2 ^ 42) (t4 % 2 ^ 42) t5 + order * g
+      ≡ limbs_42 l0 l1 l2 l3 l4 l5 + g * 2 ^ 252 + order
+last_folded l0 l1 l2 l3 l4 l5 g t0 t1 t2 t3 t4 t5 e0 e1 e2 e3 e4 e5 = omega only (e0, e1, e2, e3, e4, e5)
+
+-- Less than twice the order is left.
+enough : (l0 l1 l2 l3 l4 l5 g n : ℕ) → Small l0 l1 l2 l3 l4 l5
+    → n + order * g ≡ limbs_42 l0 l1 l2 l3 l4 l5 + g * 2 ^ 252 + order
+    → n < 2 * order
+enough l0 l1 l2 l3 l4 l5 g n small same = omega only (small, same)
+
+pub scalar-fold_last-settle-requires {𝓁} : scalar-fold_last-settle-requires-goal {𝓁}
+scalar-fold_last-settle-requires known =
+    let a = known.args in
+    let e0 : known.t0.result + a.high * C0 ≡ a.l0 + C0 + ROOM =
+        omega only (known.t0.is, known.wide.ensures.value) in
+    let e1 : known.t1.result + a.high * C1 ≡ a.l1 + C1 + PAID + known.t0.result / 2 ^ 42 =
+        omega only (known.t1.is, known.wide-2.ensures.value) in
+    let e2 : known.t2.result + a.high * C2 ≡ a.l2 + C2 + PAID + known.t1.result / 2 ^ 42 =
+        omega only (known.t2.is, known.wide-3.ensures.value) in
+    let e3 : known.t3.result ≡ a.l3 + 8796093022208 + known.t2.result / 2 ^ 42 = known.t3.is in
+    let e4 : known.t4.result ≡ a.l4 + 4398046511098 + known.t3.result / 2 ^ 42 = known.t4.is in
+    let e5 : known.t5.result ≡ a.l5 + 4398046511103 + known.t4.result / 2 ^ 42 = known.t5.is in
+    let same : limbs_42 (bit_and known.t0.result 4398046511103) (bit_and known.t1.result 4398046511103)
+          (bit_and known.t2.result 4398046511103) (bit_and known.t3.result 4398046511103)
+          (bit_and known.t4.result 4398046511103) known.t5.result + order * a.high
+        ≡ limbs_42 a.l0 a.l1 a.l2 a.l3 a.l4 a.l5 + a.high * 2 ^ 252 + order =
+        omega only (
+          masked known.t0.result, masked known.t1.result, masked known.t2.result, masked known.t3.result,
+          masked known.t4.result, last_folded a.l0 a.l1 a.l2 a.l3 a.l4 a.l5 a.high known.t0.result
+            known.t1.result known.t2.result known.t3.result known.t4.result known.t5.result e0 e1 e2 e3 e4 e5) in
+    ((below known.t0.result , below known.t1.result , below known.t2.result , below known.t3.result
+        , below known.t4.result , omega)
+      , enough a.l0 a.l1 a.l2 a.l3 a.l4 a.l5 a.high _ known.requires.0 same)
+
+pub scalar-fold_last-returns {𝓁} : scalar-fold_last-returns-goal {𝓁}
+scalar-fold_last-returns known =
+    let a = known.args in
+    let e0 : known.t0.result + a.high * C0 ≡ a.l0 + C0 + ROOM =
+        omega only (known.t0.is, known.wide.ensures.value) in
+    let e1 : known.t1.result + a.high * C1 ≡ a.l1 + C1 + PAID + known.t0.result / 2 ^ 42 =
+        omega only (known.t1.is, known.wide-2.ensures.value) in
+    let e2 : known.t2.result + a.high * C2 ≡ a.l2 + C2 + PAID + known.t1.result / 2 ^ 42 =
+        omega only (known.t2.is, known.wide-3.ensures.value) in
+    let e3 : known.t3.result ≡ a.l3 + 8796093022208 + known.t2.result / 2 ^ 42 = known.t3.is in
+    let e4 : known.t4.result ≡ a.l4 + 4398046511098 + known.t3.result / 2 ^ 42 = known.t4.is in
+    let e5 : known.t5.result ≡ a.l5 + 4398046511103 + known.t4.result / 2 ^ 42 = known.t5.is in
+    let same : limbs_42 (bit_and known.t0.result 4398046511103) (bit_and known.t1.result 4398046511103)
+          (bit_and known.t2.result 4398046511103) (bit_and known.t3.result 4398046511103)
+          (bit_and known.t4.result 4398046511103) known.t5.result + order * a.high
+        ≡ limbs_42 a.l0 a.l1 a.l2 a.l3 a.l4 a.l5 + a.high * 2 ^ 252 + order =
+        omega only (
+          masked known.t0.result, masked known.t1.result, masked known.t2.result, masked known.t3.result,
+          masked known.t4.result, last_folded a.l0 a.l1 a.l2 a.l3 a.l4 a.l5 a.high known.t0.result
+            known.t1.result known.t2.result known.t3.result known.t4.result known.t5.result e0 e1 e2 e3 e4 e5) in
+    known.settle.ensures.value ∙ congruent order _ _ a.high 1 same
+
+-- ---- The last subtraction
+
+-- 2 ^ 253 less the order.
+abbrev R0 : ℕ
+R0 = 986282863635
+
+abbrev R1 : ℕ
+R1 = 2305498413927
+
+abbrev R2 : ℕ
+R2 = 2963802297808
+
+abbrev TOP : ℕ
+TOP = 4398046511103
+
+-- The carries find out whether the order fits, and then it is taken away that many times.
+taken : (l0 l1 l2 l3 l4 l5 c0 c1 c2 c3 c4 m n0 n1 n2 n3 n4 n5 : ℕ)
+    → limbs_42 l0 l1 l2 l3 l4 l5 < 2 * order
+    → c0 ≡ (l0 + R0) / 2 ^ 42 → c1 ≡ (l1 + R1 + c0) / 2 ^ 42 → c2 ≡ (l2 + R2 + c1) / 2 ^ 42
+    → c3 ≡ (l3 + TOP + c2) / 2 ^ 42 → c4 ≡ (l4 + TOP + c3) / 2 ^ 42 → m ≡ (l5 + TOP + c4) / 2 ^ 43
+    → n0 ≡ l0 + m * R0 → n1 ≡ l1 + m * R1 + n0 / 2 ^ 42 → n2 ≡ l2 + m * R2 + n1 / 2 ^ 42
+    → n3 ≡ l3 + m * TOP + n2 / 2 ^ 42 → n4 ≡ l4 + m * TOP + n3 / 2 ^ 42
+    → n5 ≡ (l5 + m * TOP + n4 / 2 ^ 42) % 2 ^ 43
+    → (limbs_42 (n0 % 2 ^ 42) (n1 % 2 ^ 42) (n2 % 2 ^ 42) (n3 % 2 ^ 42) (n4 % 2 ^ 42) n5 < order)
+      × (limbs_42 (n0 % 2 ^ 42) (n1 % 2 ^ 42) (n2 % 2 ^ 42) (n3 % 2 ^ 42) (n4 % 2 ^ 42) n5 + order * m
+         ≡ limbs_42 l0 l1 l2 l3 l4 l5 + order * 0)
+taken l0 l1 l2 l3 l4 l5 c0 c1 c2 c3 c4 m n0 n1 n2 n3 n4 n5 small e0 e1 e2 e3 e4 e5 f0 f1 f2 f3 f4 f5 =
+    let one : (m ≡ 0) ⊎ (m ≡ 1) = omega only (small, e0, e1, e2, e3, e4, e5) in
+    elim one [
+      | inl none ↦ omega only (none, small, e0, e1, e2, e3, e4, e5, f0, f1, f2, f3, f4, f5)
+      | inr once ↦ omega only (once, small, e0, e1, e2, e3, e4, e5, f0, f1, f2, f3, f4, f5)
+    ]
+
+-- Six limbs of 42 bits are four words.
+packed : (l0 l1 l2 l3 l4 l5 : ℕ) → l5 < 2 ^ 43
+    → words (bit_and l0 4398046511103 + bit_and l1 4194303 * 2 ^ 42 % 2 ^ 64)
+        (bit_and l1 4398046511103 / 2 ^ 22 + bit_and l2 4398046511103 * 2 ^ 20 % 2 ^ 64
+          + bit_and l3 3 * 2 ^ 62 % 2 ^ 64)
+        (bit_and l3 4398046511103 / 2 ^ 2 + bit_and l4 16777215 * 2 ^ 40 % 2 ^ 64)
+        (bit_and l4 4398046511103 / 2 ^ 24 + l5 * 2 ^ 18 % 2 ^ 64)
+      ≡ limbs_42 (l0 % 2 ^ 42) (l1 % 2 ^ 42) (l2 % 2 ^ 42) (l3 % 2 ^ 42) (l4 % 2 ^ 42) l5
+packed l0 l1 l2 l3 l4 l5 small =
+    omega only (small, masked l0, masked l1, masked l2, masked l3, masked l4, bit_and-two-pow-sub-one 22 l1,
+      bit_and-two-pow-sub-one 2 l3, bit_and-two-pow-sub-one 24 l4)
+
+pub scalar-settle-returns {𝓁} : scalar-settle-returns-goal {𝓁}
+scalar-settle-returns known =
+    let a = known.args in
+    let l0 = known.l0.result in
+    let l1 = known.l1.result in
+    let l2 = known.l2.result in
+    let l3 = known.l3.result in
+    let l4 = known.l4.result in
+    let l5 = known.l5.result in
+    let top : l5 ≡ (a.l5 + known.more.result * TOP + l4 / 2 ^ 42) % 2 ^ 43 =
+        known.l5.is ∙ bit_and-two-pow-sub-one 43 (a.l5 + known.more.result * TOP + l4 / 2 ^ 42) in
+    let once = taken a.l0 a.l1 a.l2 a.l3 a.l4 a.l5 known.carry.result known.carry-2.result known.carry-3.result
+        known.carry-4.result known.carry-5.result known.more.result l0 l1 l2 l3 l4 l5 known.requires.1
+        known.carry.is known.carry-2.is known.carry-3.is known.carry-4.is known.carry-5.is known.more.is
+        known.l0.is known.l1.is known.l2.is known.l3.is known.l4.is top in
+    let n = limbs_42 (l0 % 2 ^ 42) (l1 % 2 ^ 42) (l2 % 2 ^ 42) (l3 % 2 ^ 42) (l4 % 2 ^ 42) l5 in
+    packed l0 l1 l2 l3 l4 l5 (omega only top)
+      ∙ sym (mod-eq_of_lt once.0)
+      ∙ congruent order n (limbs_42 a.l0 a.l1 a.l2 a.l3 a.l4 a.l5) known.more.result 0 once.1
+
+-- ---- Words and limbs
+
+cut : (w0 w1 w2 w3 : ℕ) → w0 < 2 ^ 64 → w1 < 2 ^ 64 → w2 < 2 ^ 64 → w3 < 2 ^ 64
+    → limbs_42 (bit_and w0 4398046511103) (w0 / 2 ^ 42 + bit_and w1 1048575 * 2 ^ 22 % 2 ^ 64)
+          (bit_and (w1 / 2 ^ 20) 4398046511103) (w1 / 2 ^ 62 + bit_and w2 1099511627775 * 2 ^ 2 % 2 ^ 64)
+          (w2 / 2 ^ 40 + bit_and w3 262143 * 2 ^ 24 % 2 ^ 64) (bit_and (w3 / 2 ^ 18) 4398046511103)
+        + w3 / 2 ^ 60 * 2 ^ 252
+      ≡ words w0 w1 w2 w3
+cut w0 w1 w2 w3 s0 s1 s2 s3 =
+    omega only (s0, s1, s2, s3, masked w0, masked (w1 / 2 ^ 20), masked (w3 / 2 ^ 18), bit_and-two-pow-sub-one 20 w1,
+      bit_and-two-pow-sub-one 40 w2, bit_and-two-pow-sub-one 18 w3)
+
+pub scalar-impl-Number-limbs-returns {𝓁} : scalar-impl-Number-limbs-returns-goal {𝓁}
+scalar-impl-Number-limbs-returns known =
+    let w = known.fields_of-self in
+    let small = known.ranges-fields_of-self in
+    cut w.w0 w.w1 w.w2 w.w3 small.self-w0 small.self-w1 small.self-w2 small.self-w3 ∙ sym w.is
+
+-- The same for the upper half of 512 bits, whose lowest limb has four bits from the lower half.
+cut_high : (l6 w0 w1 w2 w3 : ℕ) → l6 < 2 ^ 4 → w0 < 2 ^ 64 → w1 < 2 ^ 64 → w2 < 2 ^ 64 → w3 < 2 ^ 64
+    → limbs_42 (l6 + bit_and w0 274877906943 * 2 ^ 4 % 2 ^ 64) (w0 / 2 ^ 38 + bit_and w1 65535 * 2 ^ 26 % 2 ^ 64)
+          (bit_and (w1 / 2 ^ 16) 4398046511103) (w1 / 2 ^ 58 + bit_and w2 68719476735 * 2 ^ 6 % 2 ^ 64)
+          (w2 / 2 ^ 36 + bit_and w3 16383 * 2 ^ 28 % 2 ^ 64) (bit_and (w3 / 2 ^ 14) 4398046511103)
+        + w3 / 2 ^ 56 * 2 ^ 252
+      ≡ l6 + words w0 w1 w2 w3 * 2 ^ 4
+cut_high l6 w0 w1 w2 w3 low s0 s1 s2 s3 =
+    omega only (low, s0, s1, s2, s3, masked (w1 / 2 ^ 16), masked (w3 / 2 ^ 14), bit_and-two-pow-sub-one 38 w0,
+      bit_and-two-pow-sub-one 16 w1, bit_and-two-pow-sub-one 36 w2, bit_and-two-pow-sub-one 14 w3)
+
+pub scalar-reduce-returns {𝓁} : scalar-reduce-returns-goal {𝓁}
+scalar-reduce-returns known =
+    let l = known.fields_of-low in
+    let w = known.fields_of-high in
+    let small = known.ranges-fields_of-high in
+    let high = cut_high l.l6 w.w0 w.w1 w.w2 w.w3 known.invariant_of-low.small.1
+        small.high-w0 small.high-w1 small.high-w2 small.high-w3 in
+    known.fold_half.ensures.value ∙ known.fold_wide.ensures.value
+      ∙ ap (λ n. n % order)
+          (omega only (high, l.is, w.is, known.limbs-low.ensures.value, known.load_wide-low.ensures.value))
+
+-- ---- Products
+
+multiplied : (k0 k1 k2 k3 k4 k5 k6 a0 a1 a2 a3 a4 a5 a6 r0 r1 r2 r3 r4 r5 r6
+      t0 t1 t2 t3 t4 t5 t6 t7 t8 t9 t10 t11 t12 : ℕ)
+    → t0 ≡ r0 + k0 * a0
+    → t1 ≡ r1 + k0 * a1 + k1 * a0 + t0 / 2 ^ 42
+    → t2 ≡ r2 + k0 * a2 + k1 * a1 + k2 * a0 + t1 / 2 ^ 42
+    → t3 ≡ r3 + k0 * a3 + k1 * a2 + k2 * a1 + k3 * a0 + t2 / 2 ^ 42
+    → t4 ≡ r4 + k0 * a4 + k1 * a3 + k2 * a2 + k3 * a1 + k4 * a0 + t3 / 2 ^ 42
+    → t5 ≡ r5 + k0 * a5 + k1 * a4 + k2 * a3 + k3 * a2 + k4 * a1 + k5 * a0 + t4 / 2 ^ 42
+    → t6 ≡ r6 + k0 * a6 + k1 * a5 + k2 * a4 + k3 * a3 + k4 * a2 + k5 * a1 + k6 * a0 + t5 / 2 ^ 42
+    → t7 ≡ k1 * a6 + k2 * a5 + k3 * a4 + k4 * a3 + k5 * a2 + k6 * a1 + t6 / 2 ^ 42
+    → t8 ≡ k2 * a6 + k3 * a5 + k4 * a4 + k5 * a3 + k6 * a2 + t7 / 2 ^ 42
+    → t9 ≡ k3 * a6 + k4 * a5 + k5 * a4 + k6 * a3 + t8 / 2 ^ 42
+    → t10 ≡ k4 * a6 + k5 * a5 + k6 * a4 + t9 / 2 ^ 42
+    → t11 ≡ k5 * a6 + k6 * a5 + t10 / 2 ^ 42
+    → t12 ≡ k6 * a6 + t11 / 2 ^ 42
+    → limbs_42 (t0 % 2 ^ 42) (t1 % 2 ^ 42) (t2 % 2 ^ 42) (t3 % 2 ^ 42) (t4 % 2 ^ 42) (t5 % 2 ^ 42)
+        + (limbs_42 (t6 % 2 ^ 42) (t7 % 2 ^ 42) (t8 % 2 ^ 42) (t9 % 2 ^ 42) (t10 % 2 ^ 42) (t11 % 2 ^ 42)
+          + t12 * 2 ^ 252) * 2 ^ 252
+      ≡ limbs_42 r0 r1 r2 r3 r4 r5 + r6 * 2 ^ 252
+        + (limbs_42 k0 k1 k2 k3 k4 k5 + k6 * 2 ^ 252) * (limbs_42 a0 a1 a2 a3 a4 a5 + a6 * 2 ^ 252)
+multiplied k0 k1 k2 k3 k4 k5 k6 a0 a1 a2 a3 a4 a5 a6 r0 r1 r2 r3 r4 r5 r6
+    t0 t1 t2 t3 t4 t5 t6 t7 t8 t9 t10 t11 t12
+    e0 e1 e2 e3 e4 e5 e6 e7 e8 e9 e10 e11 e12 =
+    omega only (e0, e1, e2, e3, e4, e5, e6, e7, e8, e9, e10, e11, e12)
+
+-- The highest column stays below one limb.
+top_small : (a b c d e f s t u : ℕ)
+    → a < 2 ^ 42 → b < 2 ^ 4 → c < 2 ^ 4 → d < 2 ^ 42 → e < 2 ^ 4 → f < 2 ^ 4
+    → s < 2 ^ 88 → t ≡ a * b + c * d + s / 2 ^ 42 → u ≡ e * f + t / 2 ^ 42 → u < 2 ^ 42
+top_small a b c d e f s t u sa sb sc sd se sf ss is_t is_u =
+    let ab : a * b ≤ 2 ^ 42 * 2 ^ 4 =
+        mul-le-mul {n₂ = 2 ^ 42} {m₂ = 2 ^ 4} (omega only sa) (omega only sb) in
+    let cd : c * d ≤ 2 ^ 4 * 2 ^ 42 =
+        mul-le-mul {n₂ = 2 ^ 4} {m₂ = 2 ^ 42} (omega only sc) (omega only sd) in
+    let ef : e * f ≤ 2 ^ 4 * 2 ^ 4 =
+        mul-le-mul {n₂ = 2 ^ 4} {m₂ = 2 ^ 4} (omega only se) (omega only sf) in
+    omega only (ab, cd, ef, ss, is_t, is_u)
+
+pub scalar-mul_add-returns {𝓁} : scalar-mul_add-returns-goal {𝓁}
+scalar-mul_add-returns known =
+    let k = known.fields_of-k in
+    let a = known.fields_of-a in
+    let r = known.fields_of-r in
+    let e0 : known.t0.result ≡ r.l0 + k.l0 * a.l0 =
+        omega only (
+          known.t0.is, known.wide.ensures.value.0) in
+    let e1 : known.t1.result ≡ r.l1 + k.l0 * a.l1 + k.l1 * a.l0 + known.t0.result / 2 ^ 42 =
+        omega only (
+          known.t1.is, known.wide-2.ensures.value.0, known.wide-3.ensures.value.0) in
+    let e2 : known.t2.result ≡ r.l2 + k.l0 * a.l2 + k.l1 * a.l1 + k.l2 * a.l0 + known.t1.result / 2 ^ 42 =
+        omega only (
+          known.t2.is, known.wide-4.ensures.value.0, known.wide-5.ensures.value.0, known.wide-6.ensures.value.0) in
+    let e3 : known.t3.result ≡ r.l3 + k.l0 * a.l3 + k.l1 * a.l2 + k.l2 * a.l1 + k.l3 * a.l0
+        + known.t2.result / 2 ^ 42 =
+        omega only (
+          known.t3.is, known.wide-7.ensures.value.0, known.wide-8.ensures.value.0, known.wide-9.ensures.value.0,
+          known.wide-10.ensures.value.0) in
+    let e4 : known.t4.result ≡ r.l4 + k.l0 * a.l4 + k.l1 * a.l3 + k.l2 * a.l2 + k.l3 * a.l1 + k.l4 * a.l0
+        + known.t3.result / 2 ^ 42 =
+        omega only (
+          known.t4.is, known.wide-11.ensures.value.0, known.wide-12.ensures.value.0, known.wide-13.ensures.value.0,
+          known.wide-14.ensures.value.0, known.wide-15.ensures.value.0) in
+    let e5 : known.t5.result ≡ r.l5 + k.l0 * a.l5 + k.l1 * a.l4 + k.l2 * a.l3 + k.l3 * a.l2 + k.l4 * a.l1
+        + k.l5 * a.l0 + known.t4.result / 2 ^ 42 =
+        omega only (
+          known.t5.is, known.wide-16.ensures.value.0, known.wide-17.ensures.value.0, known.wide-18.ensures.value.0,
+          known.wide-19.ensures.value.0, known.wide-20.ensures.value.0, known.wide-21.ensures.value.0) in
+    let e6 : known.t6.result ≡ r.l6 + k.l0 * a.l6 + k.l1 * a.l5 + k.l2 * a.l4 + k.l3 * a.l3 + k.l4 * a.l2
+        + k.l5 * a.l1 + k.l6 * a.l0 + known.t5.result / 2 ^ 42 =
+        omega only (
+          known.t6.is, known.wide-22.ensures.value.0, known.wide-23.ensures.value.0, known.wide-24.ensures.value.0,
+          known.wide-25.ensures.value.0, known.wide-26.ensures.value.0, known.wide-27.ensures.value.0,
+          known.wide-28.ensures.value.0) in
+    let e7 : known.t7.result ≡ k.l1 * a.l6 + k.l2 * a.l5 + k.l3 * a.l4 + k.l4 * a.l3 + k.l5 * a.l2 + k.l6 * a.l1
+        + known.t6.result / 2 ^ 42 =
+        omega only (
+          known.t7.is, known.wide-29.ensures.value.0, known.wide-30.ensures.value.0, known.wide-31.ensures.value.0,
+          known.wide-32.ensures.value.0, known.wide-33.ensures.value.0, known.wide-34.ensures.value.0) in
+    let e8 : known.t8.result ≡ k.l2 * a.l6 + k.l3 * a.l5 + k.l4 * a.l4 + k.l5 * a.l3 + k.l6 * a.l2
+        + known.t7.result / 2 ^ 42 =
+        omega only (
+          known.t8.is, known.wide-35.ensures.value.0, known.wide-36.ensures.value.0, known.wide-37.ensures.value.0,
+          known.wide-38.ensures.value.0, known.wide-39.ensures.value.0) in
+    let e9 : known.t9.result ≡ k.l3 * a.l6 + k.l4 * a.l5 + k.l5 * a.l4 + k.l6 * a.l3 + known.t8.result / 2 ^ 42 =
+        omega only (
+          known.t9.is, known.wide-40.ensures.value.0, known.wide-41.ensures.value.0, known.wide-42.ensures.value.0,
+          known.wide-43.ensures.value.0) in
+    let e10 : known.t10.result ≡ k.l4 * a.l6 + k.l5 * a.l5 + k.l6 * a.l4 + known.t9.result / 2 ^ 42 =
+        omega only (
+          known.t10.is, known.wide-44.ensures.value.0, known.wide-45.ensures.value.0, known.wide-46.ensures.value.0) in
+    let e11 : known.t11.result ≡ k.l5 * a.l6 + k.l6 * a.l5 + known.t10.result / 2 ^ 42 =
+        omega only (
+          known.t11.is, known.wide-47.ensures.value.0, known.wide-48.ensures.value.0) in
+    let e12 : known.t12.result ≡ k.l6 * a.l6 + known.t11.result / 2 ^ 42 =
+        omega only (
+          known.t12.is, known.wide-49.ensures.value.0) in
+    let below : known.t10.result < 2 ^ 88 =
+        omega only (
+          known.t10.is, known.t9.range, known.wide-44.ensures.value.1, known.wide-45.ensures.value.1,
+          known.wide-46.ensures.value.1) in
+    let top = top_small k.l5 a.l6 k.l6 a.l5 k.l6 a.l6 known.t10.result known.t11.result known.t12.result
+        known.invariant_of-k.small.0.5 known.invariant_of-a.small.1 known.invariant_of-k.small.1
+        known.invariant_of-a.small.0.5 known.invariant_of-k.small.1 known.invariant_of-a.small.1 below
+        e11 e12 in
+    let whole = multiplied k.l0 k.l1 k.l2 k.l3 k.l4 k.l5 k.l6 a.l0 a.l1 a.l2 a.l3 a.l4 a.l5 a.l6
+        r.l0 r.l1 r.l2 r.l3 r.l4 r.l5 r.l6 known.t0.result known.t1.result known.t2.result known.t3.result
+        known.t4.result known.t5.result known.t6.result known.t7.result known.t8.result
+        known.t9.result known.t10.result known.t11.result known.t12.result e0 e1 e2 e3 e4 e5 e6 e7 e8 e9 e10 e11 e12 in
+    let kv = limbs_42 k.l0 k.l1 k.l2 k.l3 k.l4 k.l5 + k.l6 * 2 ^ 252 in
+    let av = limbs_42 a.l0 a.l1 a.l2 a.l3 a.l4 a.l5 + a.l6 * 2 ^ 252 in
+    let rv = limbs_42 r.l0 r.l1 r.l2 r.l3 r.l4 r.l5 + r.l6 * 2 ^ 252 in
+    let is_k : kv ≡ known.args.k = sym k.is ∙ known.limbs.ensures.value in
+    let is_a : av ≡ known.args.a = sym a.is ∙ known.limbs-2.ensures.value in
+    let is_r : rv ≡ known.args.r = sym r.is ∙ known.limbs-3.ensures.value in
+    let column = λ (t : ℕ). bit_and t 4398046511103 in
+    let same : limbs_42 (column known.t0.result) (column known.t1.result)
+          (column known.t2.result) (column known.t3.result) (column known.t4.result)
+          (column known.t5.result)
+        + (limbs_42 (column known.t6.result) (column known.t7.result)
+            (column known.t8.result) (column known.t9.result) (column known.t10.result)
+            (column known.t11.result) + column known.t12.result * 2 ^ 252) * 2 ^ 252
+        ≡ rv + kv * av =
+        omega only (
+          masked known.t0.result, masked known.t1.result, masked known.t2.result, masked known.t3.result,
+          masked known.t4.result, masked known.t5.result, masked known.t6.result, masked known.t7.result,
+          masked known.t8.result, masked known.t9.result, masked known.t10.result, masked known.t11.result,
+          masked known.t12.result, top, whole) in
+    known.fold_half.ensures.value ∙ known.fold_wide.ensures.value ∙ ap (λ n. n % order) same
+      ∙ ap (λ n. (n + kv * av) % order) is_r ∙ ap (λ n. (known.args.r + n * av) % order) is_k
+      ∙ ap (λ n. (known.args.r + known.args.k * n) % order) is_a
+
+pub scalar-impl-Number-2-add_to_each-returns {𝓁} : scalar-impl-Number-2-add_to_each-returns-goal {𝓁}
+scalar-impl-Number-2-add_to_each-returns known =
+    omega only (known, bit_and-two-pow-sub-one 64 known.s0.result, bit_and-two-pow-sub-one 64 known.s1.result,
+      bit_and-two-pow-sub-one 64 known.s2.result)

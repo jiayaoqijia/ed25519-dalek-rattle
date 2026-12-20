@@ -1,0 +1,220 @@
+// Copyright 2026 The ed25519-dalek-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Secret keys, and signing.
+
+use std::fmt;
+use std::marker::Model;
+
+use sha512::SHA512;
+
+use crate::bytes::{load, same, store};
+use crate::error::{Reason, SignatureError};
+use crate::hash::hash;
+use crate::point::{coordinates, encode, multiple_of_base};
+use crate::scalar::{Number, ONE, ZERO, mul_add};
+use crate::signature::Signature;
+use crate::verifying::VerifyingKey;
+
+ghost { from Rattle.ed25519_dalek.specs use of_little_endian };
+ghost { from native.List use drop };
+ghost { from std.Option use none, some };
+
+/// The bytes of a secret key, which its holder draws at random.
+pub type SecretKey = [u8; 32];
+
+/// A secret key with its public key. A contract sees the bytes of the secret one.
+#[derive(Clone, Drop)]
+pub struct SigningKey {
+    seed: SecretKey,
+    verifying_key: VerifyingKey,
+    ghost matching: { verifying_key ≡ specs.public_key seed },
+}
+
+impl Model for SigningKey {
+    ghost Value = { List ℕ };
+    ghost SigningKey = { λ seed verifying_key. seed };
+}
+
+/// The secret number from the first half of the secret key's hash.
+fn secret_number(hash: &[u8; 64]) -> Number
+    ensures { result ≡ of_little_endian (take 32 hash.now) / 8 * 8 % 2 ^ 254 + 2 ^ 254 }
+{
+    let n = load(hash.split_at(32).0.as_array().unwrap());
+    Number { w0: n.w0 / 8 * 8, w1: n.w1, w2: n.w2, w3: n.w3 % (1 << 62) + (1 << 62) }
+}
+
+impl SigningKey {
+    /// The key of these secret bytes. Any 32 bytes are one.
+    pub fn from_bytes(secret_key: &SecretKey) -> SigningKey
+        ensures { result ≡ secret_key.now }
+    {
+        let secret = secret_number(&SHA512(secret_key));
+        let (x, y) = coordinates(multiple_of_base(mul_add(secret, ONE, ZERO)).short());
+        SigningKey { seed: *secret_key, verifying_key: VerifyingKey::of_point(x, y) }
+    }
+
+    pub fn to_bytes(&self) -> SecretKey
+        ensures { result ≡ self.now }
+    {
+        self.seed
+    }
+
+    pub fn as_bytes(&self) -> &SecretKey
+        ensures { result.now ≡ self.now }
+    {
+        &self.seed
+    }
+
+    /// The key of 64 bytes: the secret ones, and the public ones after them. The public ones have to belong to the
+    /// secret ones, as a key that signs with others gives its secret away.
+    pub fn from_keypair_bytes(bytes: &[u8; 64]) -> Result<SigningKey, SignatureError>
+        ensures {
+            let public = drop 32 bytes.now in
+            let own = specs.public_key (take 32 bytes.now) in
+            elim result [
+              | Ok key ↦ (key ≡ take 32 bytes.now) × (public ≡ own)
+              | Err error ↦ elim (specs.decompress public) [
+                | none ↦ error.field-0 ≡ types.PointDecompression
+                | some _ ↦ (public ≢ own) × (error.field-0 ≡ types.MismatchedKeypair)
+              ]
+            ]
+        }
+    {
+        let (secret, public) = bytes.split_at(32);
+        let key = SigningKey::from_bytes(secret.as_array().unwrap());
+        let public = VerifyingKey::from_bytes(public.as_array().unwrap())?;
+        if key.verifying_key == public { Ok(key) } else { Err(SignatureError(Reason::MismatchedKeypair)) }
+    }
+
+    /// The secret bytes, and the public ones after them.
+    pub fn to_keypair_bytes(&self) -> [u8; 64]
+        ensures { result ≡ self.now ++ specs.public_key self.now }
+    {
+        let mut bytes = [0; 64];
+        let (secret, public) = bytes.split_at_mut(32);
+        secret.copy_from_slice(&self.seed);
+        public.copy_from_slice(&self.verifying_key.bytes);
+        bytes
+    }
+
+    pub fn verifying_key(&self) -> VerifyingKey
+        ensures { result ≡ specs.public_key self.now }
+    {
+        self.verifying_key
+    }
+
+    /// Signs the message. The source has no branch and no place in memory that depends on the secret key, but no proof
+    /// covers the time that this takes, and the compiler may add branches.
+    pub fn sign(&self, message: &[u8]) -> Signature
+        ensures { result ≡ specs.sign self.now message.now }
+    {
+        let secret = SHA512(&self.seed);
+        let r = hash(&[], secret.split_at(32).1, message);
+        let point = encode(multiple_of_base(r).short());
+        let k = hash(&point, &self.verifying_key.bytes, message);
+        Signature { r: point, s: store(mul_add(k, secret_number(&secret), r)) }
+    }
+
+    /// The same. It never fails.
+    pub fn try_sign(&self, message: &[u8]) -> Result<Signature, SignatureError>
+        ensures { result ≡ Ok (specs.sign self.now message.now) }
+    {
+        Ok(self.sign(message))
+    }
+
+    /// Verifies with the public key.
+    pub fn verify(&self, message: &[u8], signature: &Signature) -> Result<(), SignatureError>
+        ensures {
+            elim result [
+              | Ok _ ↦ specs.verifies (specs.public_key self.now) message.now signature.now ≡ true
+              | Err error ↦
+                (specs.verifies (specs.public_key self.now) message.now signature.now ≡ false)
+                × (error.field-0 ≡ specs.blamed signature.now)
+            ]
+        }
+    {
+        self.verifying_key.verify(message, signature)
+    }
+
+    /// Verifies strictly with the public key.
+    pub fn verify_strict(&self, message: &[u8], signature: &Signature) -> Result<(), SignatureError>
+        ensures {
+            elim result [
+              | Ok _ ↦ specs.verifies_strictly (specs.public_key self.now) message.now signature.now ≡ true
+              | Err error ↦
+                (specs.verifies_strictly (specs.public_key self.now) message.now signature.now ≡ false)
+                × (error.field-0 ≡ specs.blamed signature.now)
+            ]
+        }
+    {
+        self.verifying_key.verify_strict(message, signature)
+    }
+
+    /// The first half of the secret key's hash, which is the matching secret key for X25519. No bit of it is cleared or
+    /// set yet.
+    pub fn to_scalar_bytes(&self) -> [u8; 32]
+        ensures { result ≡ take 32 (specs.sha512 self.now) }
+    {
+        *SHA512(&self.seed).split_at(32).0.as_array().unwrap()
+    }
+}
+
+impl From<SecretKey> for SigningKey {
+    ghost from_gives = { λ secret_key result. result ≡ secret_key };
+
+    fn from(secret_key: SecretKey) -> SigningKey {
+        SigningKey::from_bytes(&secret_key)
+    }
+}
+
+impl From<&SecretKey> for SigningKey {
+    ghost from_gives = { λ secret_key result. result ≡ secret_key.now };
+
+    fn from(secret_key: &SecretKey) -> SigningKey {
+        SigningKey::from_bytes(secret_key)
+    }
+}
+
+impl TryFrom<&[u8]> for SigningKey {
+    type Error = SignatureError;
+
+    ghost try_from_gives = {
+        λ bytes result. elim result [
+          | Ok key ↦ (length bytes.now ≡ 32) × (key ≡ bytes.now)
+          | Err error ↦ (length bytes.now ≢ 32) × (error.field-0 ≡ types.SecretKeyLength)
+        ]
+    };
+
+    fn try_from(bytes: &[u8]) -> Result<SigningKey, SignatureError> {
+        match bytes.as_array() {
+            Some(bytes) => Ok(SigningKey::from_bytes(bytes)),
+            None => Err(SignatureError(Reason::SecretKeyLength)),
+        }
+    }
+}
+
+/// What `verifying_key` gives. The library's trait has no place for a contract that says so.
+impl AsRef<VerifyingKey> for SigningKey {
+    fn as_ref(&self) -> &VerifyingKey {
+        &self.verifying_key
+    }
+}
+
+/// Compares the secret keys, and looks at all bytes in any case.
+impl PartialEq for SigningKey {
+    ghost eq = { specs.equal };
+
+    fn eq(&self, other: &SigningKey) -> bool {
+        same(&self.seed, &other.seed)
+    }
+}
+
+impl Eq for SigningKey {}
+
+/// Shows the public key only.
+impl fmt::Debug for SigningKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "SigningKey {{ verifying_key: {:?}, .. }}", self.verifying_key)
+    }
+}

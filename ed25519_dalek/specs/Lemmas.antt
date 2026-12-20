@@ -1,0 +1,26 @@
+-- Copyright 2026 The ed25519-dalek-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What follows from the definitions. The files in the folder `Lemmas` have the proofs. These are the laws for callers:
+--
+-- - `Signing.signatures-verify`: what `sign` makes passes `verifies`, for every secret key and every message.
+-- - `Signing.public_key-decodes`: the public key of every secret key is a point.
+-- - `Rfc.verifies-rfc`: what passes `verifies` also passes the check of RFC 8032, section 5.1.7, if the RFC's decoding
+--   takes the key.
+-- - `Rfc.strictly-verifies`: what passes `verifies_strictly` passes `verifies`.
+-- - `Decoding.decompress-fine` and `Decoding.decompress-is`: what `decompress` gives is on the curve, and it undoes the
+--   encoding of each point of the curve.
+-- - `Curve.join-fine`, `join-commutative`, `join-associative`, `join-zero` and `join-opposite`: the points of the curve
+--   are a group.
+-- - `Multiples.times-is` and `mult-add`: the method of the RFC gives the multiples of a point in that group.
+
+pub mod Decoding
+pub mod Field
+pub mod Multiples
+pub mod Power
+pub mod Curve
+pub mod Prime
+pub mod Rfc
+pub mod Ring
+pub mod Signing
+pub mod Windows

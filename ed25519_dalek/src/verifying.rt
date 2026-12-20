@@ -1,0 +1,183 @@
+// Copyright 2026 The ed25519-dalek-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Public keys, and verifying.
+
+use std::fmt;
+use std::hash::{Hash, Hasher};
+use std::marker::Model;
+
+use crate::bytes::{load, same};
+use crate::error::{Reason, SignatureError};
+use crate::field::Fe;
+use crate::hash::hash;
+use crate::point::{Extended, at, decompress, encode, is_small, negative, pack, sum_of_multiples};
+use crate::signature::Signature;
+use crate::signing::SigningKey;
+
+ghost { from Rattle.ed25519_dalek.specs use little_endian };
+ghost { from std.Option use none, some };
+
+/// A public key: 32 bytes that are a point. A contract sees the bytes.
+#[derive(Clone, Copy)]
+pub struct VerifyingKey {
+    pub(crate) bytes: [u8; 32],
+    point: Extended,
+    ghost decoded: { specs.decompress bytes ≡ some point },
+}
+
+impl Model for VerifyingKey {
+    ghost Value = { List ℕ };
+    ghost VerifyingKey = { λ bytes point. bytes };
+}
+
+impl VerifyingKey {
+    /// The key of these bytes, if they are a point. This is more lenient than the RFC, as `specs.decompress` says.
+    pub fn from_bytes(bytes: &[u8; 32]) -> Result<VerifyingKey, SignatureError>
+        ensures {
+            elim result [
+              | Ok key ↦ (key ≡ bytes.now) × (specs.decompress bytes.now ≢ none)
+              | Err error ↦ (specs.decompress bytes.now ≡ none) × (error.field-0 ≡ types.PointDecompression)
+            ]
+        }
+    {
+        match decompress(bytes) {
+            Some(point) => Ok(VerifyingKey { bytes: *bytes, point }),
+            None => Err(SignatureError(Reason::PointDecompression)),
+        }
+    }
+
+    /// The key of the point (x, y), which doesn't have to be decoded again.
+    pub(crate) fn of_point(x: Fe, y: Fe) -> VerifyingKey
+        requires { specs.decompress (little_endian 32 (y + x % 2 * 2 ^ 255)) ≡ some (specs.affine x y) }
+        ensures { result ≡ little_endian 32 (y + x % 2 * 2 ^ 255) }
+    {
+        VerifyingKey { bytes: pack(x, y), point: at(x, y) }
+    }
+
+    pub fn to_bytes(&self) -> [u8; 32]
+        ensures { result ≡ self.now }
+    {
+        self.bytes
+    }
+
+    pub fn as_bytes(&self) -> &[u8; 32]
+        ensures { result.now ≡ self.now }
+    {
+        &self.bytes
+    }
+
+    /// Whether the key is a point of small order. Such a key has signatures that are valid for almost any message.
+    pub fn is_weak(&self) -> bool
+        ensures { result ≡ specs.is_weak self.now }
+    {
+        is_small(self.point)
+    }
+
+    /// Whether the signature is valid, by the equation that `specs.verifies` states.
+    pub fn verify(&self, message: &[u8], signature: &Signature) -> Result<(), SignatureError>
+        ensures {
+            elim result [
+              | Ok _ ↦ specs.verifies self.now message.now signature.now ≡ true
+              | Err error ↦
+                (specs.verifies self.now message.now signature.now ≡ false)
+                × (error.field-0 ≡ specs.blamed signature.now)
+            ]
+        }
+    {
+        let s = load(&signature.s);
+        if !s.is_reduced() {
+            return Err(SignatureError(Reason::ScalarFormat));
+        }
+        let k = hash(&signature.r, &self.bytes, message);
+        let sum = sum_of_multiples(k, negative(self.point), s);
+        if same(&encode(sum), &signature.r) { Ok(()) } else { Err(SignatureError(Reason::Verify)) }
+    }
+
+    /// The same, but it also refuses a key and an R of small order.
+    pub fn verify_strict(&self, message: &[u8], signature: &Signature) -> Result<(), SignatureError>
+        ensures {
+            elim result [
+              | Ok _ ↦ specs.verifies_strictly self.now message.now signature.now ≡ true
+              | Err error ↦
+                (specs.verifies_strictly self.now message.now signature.now ≡ false)
+                × (error.field-0 ≡ specs.blamed signature.now)
+            ]
+        }
+    {
+        if !load(&signature.s).is_reduced() {
+            return Err(SignatureError(Reason::ScalarFormat));
+        }
+        let Some(r) = decompress(&signature.r) else { return Err(SignatureError(Reason::Verify)) };
+        if is_small(r) || self.is_weak() {
+            return Err(SignatureError(Reason::Verify));
+        }
+        self.verify(message, signature)
+    }
+}
+
+impl TryFrom<&[u8]> for VerifyingKey {
+    type Error = SignatureError;
+
+    ghost try_from_gives = {
+        λ bytes result. elim result [
+          | Ok key ↦ (length bytes.now ≡ 32) × (key ≡ bytes.now) × (specs.decompress bytes.now ≢ none)
+          | Err error ↦
+            cond (eqb (length bytes.now) 32)
+              ((specs.decompress bytes.now ≡ none) × (error.field-0 ≡ types.PointDecompression))
+              (error.field-0 ≡ types.VerifyingKeyLength)
+        ]
+    };
+
+    fn try_from(bytes: &[u8]) -> Result<VerifyingKey, SignatureError> {
+        match bytes.as_array() {
+            Some(bytes) => VerifyingKey::from_bytes(bytes),
+            None => Err(SignatureError(Reason::VerifyingKeyLength)),
+        }
+    }
+}
+
+impl From<&SigningKey> for VerifyingKey {
+    ghost from_gives = { λ key result. result ≡ specs.public_key key.now };
+
+    fn from(key: &SigningKey) -> VerifyingKey {
+        key.verifying_key()
+    }
+}
+
+impl AsRef<[u8]> for VerifyingKey {
+    ghost as_ref_gives = { λ it bytes. bytes ≡ it };
+
+    fn as_ref(&self) -> &[u8] {
+        &self.bytes
+    }
+}
+
+impl PartialEq for VerifyingKey {
+    ghost eq = { specs.equal };
+
+    fn eq(&self, other: &VerifyingKey) -> bool {
+        same(&self.bytes, &other.bytes)
+    }
+}
+
+impl Eq for VerifyingKey {}
+
+impl Hash for VerifyingKey {
+    ghost hash = { specs.hashes };
+
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        state.write(&self.bytes);
+    }
+}
+
+/// The bytes in hexadecimal. The Rust crate also shows the point.
+impl fmt::Debug for VerifyingKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("VerifyingKey(0x")?;
+        for byte in self.bytes {
+            write!(f, "{:02x}", byte)?;
+        }
+        f.write_str(")")
+    }
+}

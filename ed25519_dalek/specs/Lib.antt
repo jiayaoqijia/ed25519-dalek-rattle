@@ -1,0 +1,237 @@
+-- Copyright 2026 The ed25519-dalek-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Ed25519 as RFC 8032 defines it, and which signatures the Rust crate `ed25519-dalek` accepts.
+--
+-- Each part names its section of the RFC. Where the crate does something else than the RFC, the text here says so.
+-- Keys, messages and signatures are lists of bytes, and all numbers are natural numbers.
+
+pub mod Examples
+pub mod Lemmas
+pub mod Limbs
+
+use Rattle.core.specs.Traits.Hash as state
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌
+pub from Rattle.core.specs.Numbers.Bits use little_endian, of_little_endian
+from Rattle.core.specs.Traits.Cmp use text_eq
+from Rattle.ed25519_dalek.types use ScalarFormat, Verify, error-Reason
+pub from Rattle.sha512.specs.Fips use sha512
+from native.Bool use eqb, ltb
+from native.List use drop, take
+from std.Bool use Bool, cond, false, not, ◌&&◌, ◌||◌
+from std.List use List, ◌++◌
+from std.Option use Option, none, some
+
+-- ---- The field: numbers modulo p (section 5.1.1)
+
+abbrev pub p : ℕ
+p = 2 ^ 255 - 19
+
+unfoldable pub add : ℕ → ℕ → ℕ
+add a b = (a + b) % p
+
+-- Subtraction on natural numbers stops at 0, so p is added first.
+unfoldable pub sub : ℕ → ℕ → ℕ
+sub a b = (a + (p - b % p)) % p
+
+unfoldable pub mul : ℕ → ℕ → ℕ
+mul a b = a * b % p
+
+unfoldable pub power : ℕ → ℕ → ℕ
+power a n = a ^ n % p
+
+unfoldable pub inverse : ℕ → ℕ
+inverse a = power a (p - 2)
+
+-- ---- The curve -x^2 + y^2 = 1 + d x^2 y^2, its base point, and the order of that (section 5.1, table 1)
+
+abbrev pub d : ℕ
+d = 37095705934669439343138083508754565189542113879843219016388785533085940283555
+
+abbrev pub order : ℕ
+order = 2 ^ 252 + 27742317777372353535851937790883648493
+
+-- A point (x, y) as four numbers with x = X / Z, y = Y / Z and x * y = T / Z (section 5.1.4).
+pub record Point : Type 0 where
+  pub X : ℕ
+  pub Y : ℕ
+  pub Z : ℕ
+  pub T : ℕ
+
+-- The point with these x and y.
+abbrev pub affine : (x y : ℕ) → Point
+affine x y = record { X = x; Y = y; Z = 1; T = mul x y }
+
+abbrev pub base : Point
+base =
+    affine 15112221349535400772501151409588531511454012693041857206046113283949847762202
+      46316835694926478169428394003475163141307993866256225615783033603165251855960
+
+abbrev pub neutral : Point
+neutral = record { X = 0; Y = 1; Z = 1; T = 0 }
+
+-- ---- Adding and doubling (section 5.1.4)
+
+unfoldable pub plus : Point → Point → Point
+plus P Q =
+    let A = mul (sub P.Y P.X) (sub Q.Y Q.X) in
+    let B = mul (add P.Y P.X) (add Q.Y Q.X) in
+    let C = mul (mul (mul P.T 2) d) Q.T in
+    let D = mul (mul P.Z 2) Q.Z in
+    let E = sub B A in
+    let F = sub D C in
+    let G = add D C in
+    let H = add B A in
+    record { X = mul E F; Y = mul G H; T = mul E H; Z = mul F G }
+
+unfoldable pub double : Point → Point
+double P =
+    let A = mul P.X P.X in
+    let B = mul P.Y P.Y in
+    let C = mul 2 (mul P.Z P.Z) in
+    let H = add A B in
+    let E = sub H (mul (add P.X P.Y) (add P.X P.Y)) in
+    let G = sub A B in
+    let F = add C G in
+    record { X = mul E F; Y = mul G H; T = mul E H; Z = mul F G }
+
+abbrev pub negative : Point → Point
+negative P = record { X = sub 0 P.X; Y = P.Y; Z = P.Z; T = sub 0 P.T }
+
+-- [n]P, by the method of `point_mul` in section 6. It goes through the bits of n from the lowest on: where one is 1, it
+-- adds P to the sum, and after each it doubles P.
+unfoldable pub sum_from : (bits n : ℕ) (sum P : Point) → Point
+sum_from zero n sum P = sum
+sum_from (suc bits) n sum P = sum_from bits (n / 2) (cond (eqb (n % 2) 1) (plus sum P) sum) (double P)
+
+abbrev pub times : ℕ → Point → Point
+times n P = sum_from 256 n neutral P
+
+-- ---- Points as 32 bytes (sections 5.1.2 and 5.1.3)
+
+-- 255 bits are y, and the last one says whether x is odd.
+unfoldable pub encode : Point → List ℕ
+encode P =
+    let x = mul P.X (inverse P.Z) in
+    let y = mul P.Y (inverse P.Z) in
+    little_endian 32 (y + x % 2 * 2 ^ 255)
+
+-- A number x with v x^2 = u, if there is one: steps 2 and 3 of section 5.1.3.
+unfoldable pub root : (u v : ℕ) → Option ℕ
+root u v =
+    let x = mul (mul u (power v 3)) (power (mul u (power v 7)) ((p - 5) / 8)) in
+    let vxx = mul v (mul x x) in
+    cond (eqb vxx u) (some x) (cond (eqb vxx (sub 0 u)) (some (mul x (power 2 ((p - 1) / 4)))) none)
+
+-- The x that belongs to y on the curve, odd or even as `sign` says: step 1 and step 4.
+unfoldable pub x_for : (y sign : ℕ) → Option ℕ
+x_for y sign =
+    elim (root (sub (mul y y) 1) (add (mul d (mul y y)) 1)) [
+      | none ↦ none
+      | some x ↦ some (cond (eqb (x % 2) sign) x (sub 0 x))
+    ]
+
+-- What `decompress` of `curve25519-dalek` gives, which `ed25519-dalek` uses for public keys.
+unfoldable pub decompress : List ℕ → Option Point
+decompress bytes =
+    let n = of_little_endian bytes in
+    let y = n % 2 ^ 255 % p in
+    elim (x_for y (n / 2 ^ 255)) [ none ↦ none | some x ↦ some (affine x y) ]
+
+-- The RFC's decoding is stricter in two points. It refuses a y that isn't below p, and it refuses x = 0 if the last bit
+-- says that x is odd.
+unfoldable pub decode : List ℕ → Option Point
+decode bytes =
+    let n = of_little_endian bytes in
+    elim (decompress bytes) [
+      | none ↦ none
+      | some P ↦ cond (ltb (n % 2 ^ 255) p && (ltb 0 P.X || eqb (n / 2 ^ 255) 0)) (some P) none
+    ]
+
+-- The group has eight points of small order: those that give the neutral point when they are doubled three times.
+unfoldable pub small : Point → Bool
+small P =
+    let Q = double (double (double P)) in
+    eqb Q.X 0 && eqb Q.Y Q.Z
+
+-- ---- Keys (section 5.1.5)
+
+-- The secret number: the first 32 bytes of the hash, with three bits cleared at the low end. At the high end, bit 255
+-- is cleared and bit 254 is set.
+unfoldable pub secret_number : (seed : List ℕ) → ℕ
+secret_number seed = of_little_endian (take 32 (sha512 seed)) / 8 * 8 % 2 ^ 254 + 2 ^ 254
+
+unfoldable pub secret_prefix : (seed : List ℕ) → List ℕ
+secret_prefix seed = drop 32 (sha512 seed)
+
+unfoldable pub public_key : (seed : List ℕ) → List ℕ
+public_key seed = encode (times (secret_number seed) base)
+
+-- ---- Signing (section 5.1.6)
+
+-- A hash as a number modulo the order of the base point.
+abbrev pub hashed : List ℕ → ℕ
+hashed bytes = of_little_endian (sha512 bytes) % order
+
+unfoldable pub sign : (seed message : List ℕ) → List ℕ
+sign seed message =
+    let r = hashed (secret_prefix seed ++ message) in
+    let R = encode (times r base) in
+    let k = hashed (R ++ public_key seed ++ message) in
+    R ++ little_endian 32 ((r + k * secret_number seed) % order)
+
+-- ---- Comparing and hashing keys and signatures, for Rust's traits
+
+-- Two are equal if their bytes are.
+abbrev pub equal : List ℕ → List ℕ → Bool
+equal = text_eq
+
+-- What a hasher is given.
+abbrev pub hashes : List ℕ → state.State → state.State
+hashes = state.bytes
+
+-- ---- Verifying (section 5.1.7)
+--
+-- With R and S the halves of the signature, A the public key's point and k the hash, the RFC decodes R and A, checks
+-- that S is below the order, and then checks [8][S]B = [8]R + [8][k]A. It adds that checking [S]B = R + [k]A instead is
+-- sufficient, but not required.
+--
+-- `verify` of the crate uses that second equation, the one without the 8, and it never decodes R. It computes the point
+-- [k](-A) + [S]B, encodes it, and compares the 32 bytes with the first half of the signature. This is what it means:
+--
+-- - If the two sides of the second equation differ by a point of small order, the signature is refused here, although
+--   it fulfils the RFC's first equation.
+-- - If the bytes of R aren't what `encode` gives for a point, the signature is refused. The RFC's decoding refuses it
+--   too.
+-- - k is the hash modulo the order, as in the RFC's section 6 and in the crate. If the key has a part of small order,
+--   the second equation isn't the same for the whole hash of 512 bits.
+-- - The key is read by `decompress`, so a few keys count here that the RFC's `decode` refuses.
+--
+-- What passes here passes the RFC's first equation too, if `decode` takes the key: `Lemmas/Rfc.antt` proves it.
+
+-- A signature is valid for these 32 bytes of a key if the key is a point, S is in range and the bytes agree.
+unfoldable pub verifies : (key message signature : List ℕ) → Bool
+verifies key message signature =
+    let R = take 32 signature in
+    let S = of_little_endian (drop 32 signature) in
+    let k = hashed (R ++ key ++ message) in
+    elim (decompress key) [
+      | none ↦ false
+      | some A ↦ ltb S order && equal (encode (plus (times k (negative A)) (times S base))) R
+    ]
+
+-- Whether the bytes are a point of small order, and whether they are another point.
+unfoldable pub is_weak : List ℕ → Bool
+is_weak bytes = elim (decompress bytes) [ none ↦ false | some P ↦ small P ]
+
+unfoldable pub is_strong : List ℕ → Bool
+is_strong bytes = elim (decompress bytes) [ none ↦ false | some P ↦ not (small P) ]
+
+-- `verify_strict` of the crate also refuses an R and a key of small order.
+abbrev pub verifies_strictly : (key message signature : List ℕ) → Bool
+verifies_strictly key message signature =
+    verifies key message signature && is_strong (take 32 signature) && is_strong key
+
+-- Why a signature is refused. The range of S is looked at first.
+abbrev pub blamed : (signature : List ℕ) → error-Reason
+blamed signature = cond (ltb (of_little_endian (drop 32 signature)) order) Verify ScalarFormat

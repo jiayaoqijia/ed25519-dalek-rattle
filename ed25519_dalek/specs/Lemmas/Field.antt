@@ -1,0 +1,142 @@
+-- Copyright 2026 The ed25519-dalek-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Division and squares modulo p, and how equations modulo p are used.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌
+from Rattle.ed25519_dalek.specs use d, inverse, p, power, sub
+from Rattle.ed25519_dalek.specs.Lemmas.Power use computed, mul-pow, pow-mod, pow-pow
+from Rattle.ed25519_dalek.specs.Lemmas.Prime use Divides, Good, fermat, good-divides
+pub from Rattle.ed25519_dalek.specs.Lemmas.Ring use Both, Same, added, by_ring, multiplied, reduced, var
+from native.Nat use mod-eq_of_lt, mod-lt, mod-mod, mul-mod, pow-suc, pow-zero
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, ap₂, refl, sym, ◌∙◌, ◌≡◌
+
+-- ---- Using equations
+
+-- If s and t are the same, then l and r are as soon as they are with t and s added.
+pub borrow : (l r s t : ℕ) → Same s t → Same (l + t) (r + s) → Same l r
+borrow l r s t same more =
+    let m = p - 1 in
+    let one : Same l (l + t + m * t) = by_ring (reify var) refl in
+    let other : Same (r + s + m * t) (r + s + m * s) = added _ _ _ _ refl (multiplied m m t s refl (sym same)) in
+    let last : Same (r + s + m * s) r = by_ring (reify var) refl in
+    one ∙ added _ _ _ _ more refl ∙ other ∙ last
+
+-- A multiple of an equation; the factor is `more` minus `less`.
+pub change : (a b more less : ℕ) → Same a b → Same (more * a + less * b) (more * b + less * a)
+change a b more less same =
+    added _ _ _ _ (multiplied more more a b refl same) (multiplied less less b a refl (sym same))
+
+abbrev pub minus : ℕ → ℕ
+minus a = (p - 1) * a
+
+pub same_numbers : (a b : ℕ) → a < p → b < p → Same a b → a ≡ b
+same_numbers a b one other same = sym (mod-eq_of_lt one) ∙ same ∙ mod-eq_of_lt other
+
+pub is_mod : (a : ℕ) → Same (a % p) a
+is_mod a = mod-mod a p
+
+pub is_sub : (a b : ℕ) → Same (sub a b) (a + minus b)
+unfolding sub
+is_sub a b = omega
+
+pub sub-small : (a b : ℕ) → sub a b < p
+unfolding sub
+sub-small a b = mod-lt _ omega
+
+-- ---- Division
+
+abbrev pub Zero : ℕ → Type 0
+Zero a = a % p ≡ 0
+
+pub product_zero : (a b : ℕ) → Zero (a * b) → Zero a ⊎ Zero b
+unfolding Divides
+product_zero a b = (good-divides p omega fermat).1 a b
+
+pub product-ne : (a b : ℕ) → ¬ Zero a → ¬ Zero b → ¬ Zero (a * b)
+product-ne a b one other is = elim (product_zero a b is) [ inl first ↦ one first | inr second ↦ other second ]
+
+pub inverse-is : (a : ℕ) → ¬ Zero a → Same (inverse a * a) 1
+unfolding inverse power Good
+inverse-is a there =
+    reduced (a ^ (p - 2)) a ∙ ap (λ x. x % p) (sym (pow-suc a (p - 2))) ∙ ap (λ k. a ^ k % p) {y = p - 1} omega
+      ∙ fermat a there ∙ omega
+
+-- a / b modulo p
+unfoldable pub over : ℕ → ℕ → ℕ
+over a b = a * inverse b % p
+
+pub over-small : (a b : ℕ) → over a b < p
+unfolding over
+over-small a b = mod-lt (a * inverse b) omega
+
+pub over-times : (a b : ℕ) → ¬ Zero b → Same (over a b * b) a
+unfolding over
+over-times a b there =
+    reduced (a * inverse b) b ∙ ap (λ x. x % p) {y = a * (inverse b * b)} omega
+      ∙ multiplied a a _ 1 refl (inverse-is b there) ∙ ap (λ x. x % p) omega
+
+pub cancel : (a b c : ℕ) → ¬ Zero c → Same (a * c) (b * c) → Same a b
+cancel a b c there same =
+    let back : (x : ℕ) → Same (x * c * inverse c) x = λ x.
+      ap (λ x. x % p) {y = x * (inverse c * c)} omega ∙ multiplied x x _ 1 refl (inverse-is c there)
+        ∙ ap (λ x. x % p) omega in
+    sym (back a) ∙ multiplied _ _ _ _ same refl ∙ back b
+
+-- x is a / b as soon as it behaves like it.
+pub is_over : (x a b : ℕ) → x < p → ¬ Zero b → Same (x * b) a → over a b ≡ x
+is_over x a b small there same =
+    same_numbers (over a b) x (over-small a b) small
+      (cancel (over a b) x b there (over-times a b there ∙ sym same))
+
+-- ---- Squares
+
+abbrev half : ℕ
+half = (p - 1) / 2
+
+square_power : (a : ℕ) → (a * a) ^ half ≡ a ^ (p - 1)
+square_power a = ap (λ x. x ^ half) {y = a ^ 2} (omega only (pow-suc a 1, pow-suc a 0, pow-zero a)) ∙ pow-pow a 2 half
+
+d_power : d ^ half % p ≡ p - 1
+d_power = computed p 255 half d (p - 1) omega refl
+
+zero_power : (n : ℕ) → 0 < n → 0 ^ n % p ≡ 0
+zero_power zero some = absurd omega
+zero_power (suc n) some = omega only (pow-suc 0 n)
+
+-- d is no square, so d u^2 is one only if it is 0.
+pub no_square : (u v : ℕ) → Same (d * (u * u)) (v * v) → Zero u
+unfolding Good
+no_square u v same =
+    let u_way : Zero u ⊎ ¬ Zero u = omega in
+    let v_way : Zero v ⊎ ¬ Zero v = omega in
+    let both : (d * (u * u)) ^ half % p ≡ (v * v) ^ half % p =
+      sym (pow-mod p (d * (u * u)) half) ∙ ap (λ x. x ^ half % p) same ∙ pow-mod p (v * v) half in
+    elim u_way [
+      | inl is ↦ is
+      | inr u_there ↦
+        let one : (d * (u * u)) ^ half % p ≡ p - 1 =
+          ap (λ x. x % p) (mul-pow d (u * u) half) ∙ mul-mod (d ^ half) ((u * u) ^ half) p
+          ∙ ap₂ (λ x y. x * y % p) d_power (ap (λ x. x % p) (square_power u) ∙ fermat u u_there) ∙ omega in
+        elim v_way [
+          | inl is ↦
+            let none : (v * v) ^ half % p ≡ 0 =
+              ap (λ x. x % p) (square_power v) ∙ sym (pow-mod p v (p - 1)) ∙ ap (λ x. x ^ (p - 1) % p) is
+              ∙ zero_power (p - 1) omega in
+            absurd (omega only (sym one ∙ both ∙ none))
+          | inr v_there ↦
+            let other : (v * v) ^ half % p ≡ 1 = ap (λ x. x % p) (square_power v) ∙ fermat v v_there in
+            absurd (omega only (sym one ∙ both ∙ other))
+        ]
+    ]
+
+-- The square root of -1 that the RFC uses.
+abbrev pub root_of_minus_1 : ℕ
+root_of_minus_1 = power 2 ((p - 1) / 4)
+
+pub root-is : Same (root_of_minus_1 * root_of_minus_1) (p - 1)
+unfolding power
+root-is =
+    ap (λ x. x * x % p) (computed p 253 ((p - 1) / 4) 2
+      19681161376707505956807079304988542015446066515923890162744021073123829784752 omega refl) ∙ refl

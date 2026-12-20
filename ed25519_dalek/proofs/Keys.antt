@@ -1,0 +1,463 @@
+-- Copyright 2026 The ed25519-dalek-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Keys and signatures.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Keys ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌^◌
+from Rattle.core.specs.Numbers.Bits use little_endian
+from Rattle.core.specs.Lemmas.Text.Pattern use text_eq-eq
+from Rattle.ed25519_dalek.crate.needs use
+    signature-impl-PartialEq-for-Signature-eq-returns-goal, signature-impl-Signature-r_bytes-returns-goal,
+    signature-impl-Signature-s_bytes-returns-goal, signing-impl-SigningKey-from_bytes-invariant_of-result-goal,
+    signing-impl-SigningKey-from_bytes-of_point-requires-goal, signing-impl-SigningKey-from_keypair_bytes-returns-goal,
+    signing-impl-SigningKey-sign-returns-goal, verifying-impl-VerifyingKey-is_weak-returns-goal,
+    verifying-impl-VerifyingKey-verify-returns-goal,
+    verifying-impl-VerifyingKey-verify-returns-then-not-is_reduced-goal,
+    verifying-impl-VerifyingKey-verify_strict-returns-else-decompress-goal,
+    verifying-impl-VerifyingKey-verify_strict-returns-goal,
+    verifying-impl-VerifyingKey-verify_strict-returns-then-is_weak-goal,
+    verifying-impl-VerifyingKey-verify_strict-returns-then-not-is_reduced-goal
+from Rattle.ed25519_dalek.crate.proofs.Bytes use same_answers
+from Rattle.ed25519_dalek.specs use
+    Point, base, blamed, decompress, affine, encode, equal, hashed, inverse, is_strong, is_weak, mul, negative,
+    of_little_endian, order, plus, public_key, secret_number, secret_prefix, sha512, sign, small, times, verifies,
+    verifies_strictly
+from Rattle.ed25519_dalek.specs.Lemmas.Curve use Fine, Spot, opposite, opposite-fine
+from Rattle.ed25519_dalek.specs.Lemmas.Decoding use decompress-fine
+from Rattle.ed25519_dalek.specs.Lemmas.Multiples use
+    Is, affine-is, bytes_of, divided, encode-is, mult, mult-fine, negative-is
+from Rattle.ed25519_dalek.specs.Lemmas.Signing use
+    base-fine, base-mod, base_multiple, base_spot, equation-is, key-fine, key_spot, public_key-decodes, public_key-is
+from Rattle.ed25519_dalek.specs.Lemmas.Windows use both, both-fine
+from Rattle.ed25519_dalek.specs.Limbs use ShortPoint, short
+from RattleGenerated.Prelude use Err, Ok
+from Rattle.ed25519_dalek.types use MismatchedKeypair, PointDecompression, ScalarFormat, Verify
+from native.Bool use ltb
+from native.List use drop, drop-append_of_le, drop-length, get_or, length, take, take-append_of_le, take-length
+from native.Nat use mod-lt
+from std.Bool use Bool, false, not, true, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr
+from std.Option use Option, none, some
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- The halves of a signature
+
+front : (r s : List ℕ) → length r ≡ 32 → take 32 (r ++ s) ≡ r
+front r s size =
+    take-append_of_le 32 r s omega ∙ ap (λ n. take n r) (sym size) ∙ take-length r
+
+back : (r s : List ℕ) → length r ≡ 32 → drop 32 (r ++ s) ≡ s
+back r s size =
+    drop-append_of_le 32 r s omega ∙ ap (λ n. drop n r ++ s) (sym size) ∙ ap (λ t. t ++ s) (drop-length r)
+
+pub signature-impl-Signature-r_bytes-returns {𝓁} : signature-impl-Signature-r_bytes-returns-goal {𝓁}
+signature-impl-Signature-r_bytes-returns known =
+    let fields = known.fields_of-self in
+    sym (ap (take 32) fields.is ∙ front fields.r fields.s known.ranges-fields_of-self.self-r-length)
+
+pub signature-impl-Signature-s_bytes-returns {𝓁} : signature-impl-Signature-s_bytes-returns-goal {𝓁}
+signature-impl-Signature-s_bytes-returns known =
+    let fields = known.fields_of-self in
+    sym (ap (drop 32) fields.is ∙ back fields.r fields.s known.ranges-fields_of-self.self-r-length)
+
+halves : (r s r' s' : List ℕ) → length r ≡ length r' → r ++ s ≡ r' ++ s' → (r ≡ r') × (s ≡ s')
+halves [] s [] s' _ same = (refl, same)
+halves [] s (_ ∷ _) s' size _ = absurd omega
+halves (_ ∷ _) s [] s' size _ = absurd omega
+halves (x ∷ r) s (y ∷ r') s' size same =
+    let more = halves r s r' s' omega (ap (drop 1) same) in
+    let first : x ≡ y = ap (λ t. get_or t 0 0) same in
+      (ap₂ ◌∷◌ first more.0, more.1)
+
+-- Both halves are the same if the whole is.
+same_signature : (r s r' s' : List ℕ) → length r ≡ length r'
+    → equal (r ++ s) (r' ++ s') ≡ (equal r r' && equal s s')
+same_signature r s r' s' size =
+    let there = λ (same : equal (r ++ s) (r' ++ s') ≡ true).
+      let both = halves r s r' s' size ((text_eq-eq (r ++ s) (r' ++ s')).0 same) in
+      let first = (text_eq-eq r r').1 both.0 in
+      let second = (text_eq-eq s s').1 both.1 in
+      let both_same : (equal r r' && equal s s') ≡ true = rw (first, second) refl in
+      both_same in
+    let here = λ (same : (equal r r' && equal s s') ≡ true).
+      let first : equal r r' ≡ true = grind only same in
+      let second : equal s s' ≡ true = grind only same in
+      (text_eq-eq (r ++ s) (r' ++ s')).1
+        (ap₂ ◌++◌ ((text_eq-eq r r').0 first) ((text_eq-eq s s').0 second)) in
+    same_answers _ _ there here
+
+pub signature-impl-PartialEq-for-Signature-eq-returns {𝓁} :
+    signature-impl-PartialEq-for-Signature-eq-returns-goal {𝓁}
+signature-impl-PartialEq-for-Signature-eq-returns known =
+    let a = known.fields_of-self in
+    let b = known.fields_of-other in
+    let it = same_signature a.r a.s b.r b.s
+        (known.ranges-fields_of-self.self-r-length ∙ sym known.ranges-fields_of-other.other-r-length) in
+    grind only (it, known)
+
+-- ---- Verifying
+
+verifies_is : (key message r s : List ℕ) → length r ≡ 32
+    → verifies key message (r ++ s)
+      ≡ elim (decompress key) [
+        | none ↦ false
+        | some A ↦
+          ltb (of_little_endian s) order
+          && equal
+               (encode (plus (times (hashed (r ++ key ++ message)) (negative A)) (times (of_little_endian s) base))) r
+      ]
+unfolding verifies
+verifies_is key message r s size = rw (front r s size, back r s size) refl
+
+out_of_range : (key message r s : List ℕ) → length r ≡ 32 → ltb (of_little_endian s) order ≡ false
+    → verifies key message (r ++ s) ≡ false
+out_of_range key message r s size high =
+    verifies_is key message r s size ∙ grind only high
+
+out_of_range_is_blamed : (r s : List ℕ) → length r ≡ 32 → ltb (of_little_endian s) order ≡ false
+    → blamed (r ++ s) ≡ ScalarFormat
+out_of_range_is_blamed r s size high = rw (back r s size, high) refl
+
+in_range : (r s : List ℕ) → length r ≡ 32 → ltb (of_little_endian s) order ≡ true → blamed (r ++ s) ≡ Verify
+in_range r s size low = rw (back r s size, low) refl
+
+no_key : (key message r s : List ℕ) → length r ≡ 32 → decompress key ≡ none → verifies key message (r ++ s) ≡ false
+no_key key message r s size nothing = verifies_is key message r s size ∙ rw nothing refl
+
+with_key : (key message r s : List ℕ) (A : Point) → length r ≡ 32 → decompress key ≡ some A
+    → ltb (of_little_endian s) order ≡ true
+    → verifies key message (r ++ s)
+      ≡ equal (encode (plus (times (hashed (r ++ key ++ message)) (negative A)) (times (of_little_endian s) base))) r
+with_key key message r s A size is low = verifies_is key message r s size ∙ rw (is, low) refl
+
+not_strong : (key message signature : List ℕ) → is_strong (take 32 signature) ≡ false
+    → verifies_strictly key message signature ≡ false
+not_strong key message signature weak = grind only weak
+
+weak_point : (v strong : Bool) (point : Option Point) → elim point [ none ↦ false | some P ↦ small P ] ≡ true
+    → (v && strong && elim point [ none ↦ false | some P ↦ not (small P) ]) ≡ false
+weak_point v strong none weak = grind only weak
+weak_point v strong (some P) weak = rw weak grind
+
+weak_key : (key message signature : List ℕ) → is_weak key ≡ true → verifies_strictly key message signature ≡ false
+unfolding is_weak is_strong
+weak_key key message signature weak =
+    weak_point (verifies key message signature) (is_strong (take 32 signature)) (decompress key) weak
+
+strong_point : (strong : Bool) (point : Option Point) (checked : Point → Bool) → strong ≡ true
+    → elim point [ none ↦ false | some P ↦ small P ] ≡ false
+    → (elim point [ none ↦ false | some P ↦ checked P ] && strong
+        && elim point [ none ↦ false | some P ↦ not (small P) ])
+      ≡ elim point [ none ↦ false | some P ↦ checked P ]
+strong_point strong none checked is fine = refl
+strong_point strong (some P) checked is fine = rw (is, fine) grind
+
+-- A signature can't be valid with a key that is no point.
+strictly : (key message signature : List ℕ) → is_strong (take 32 signature) ≡ true → is_weak key ≡ false
+    → verifies_strictly key message signature ≡ verifies key message signature
+unfolding is_weak is_strong verifies
+strictly key message signature strong fine =
+    strong_point _ (decompress key) _ strong fine
+
+pub verifying-impl-VerifyingKey-is_weak-returns {𝓁} : verifying-impl-VerifyingKey-is_weak-returns-goal {𝓁}
+unfolding is_weak
+verifying-impl-VerifyingKey-is_weak-returns known = grind_qf
+
+pub verifying-impl-VerifyingKey-verify-returns-then-not-is_reduced {𝓁} :
+    verifying-impl-VerifyingKey-verify-returns-then-not-is_reduced-goal {𝓁}
+verifying-impl-VerifyingKey-verify-returns-then-not-is_reduced known =
+    let fields = known.fields_of-signature in
+    let key = known.args.self.now in
+    let message = known.args.message.now in
+    let high : ltb (of_little_endian fields.s) order ≡ false =
+      ap (λ n. ltb n order) (sym known.load-s.ensures.value) ∙ sym known.is_reduced.ensures.value
+      ∙ known.if-not-is_reduced.is in
+    let size = known.ranges-fields_of-signature.signature-r-length in
+      (ap (verifies key message) fields.is ∙ out_of_range key message fields.r fields.s size high,
+        sym (ap blamed fields.is ∙ out_of_range_is_blamed fields.r fields.s size high))
+
+hashed-small : (bytes : List ℕ) → hashed bytes < order
+unfolding hashed
+hashed-small bytes = mod-lt _ omega
+
+-- The code encodes the sum of multiples that the definition has.
+sum_encoded : (k s : ℕ) (P : Point) (key : List ℕ) (sum : ShortPoint) (out : List ℕ) → k < order → s < order
+    → decompress key ≡ some P
+    → ((a : Spot) → Fine a → Is (negative P) a → (R : Point) × (sum ≡ short R) × Is R (both a base_spot k s))
+    → ((R : Point) → sum ≡ short R → out ≡ encode R)
+    → out ≡ encode (plus (times k (negative P)) (times s base))
+sum_encoded k s P key sum out k_small s_small decoded summed encoded =
+    let (a, fine, is_P) = decompress-fine key P decoded in
+    let o = opposite a in
+    let fo = opposite-fine a fine in
+    let is_a : Is (negative P) o = subst (λ P. Is (negative P) o) (sym is_P) (negative-is _ a (affine-is a)) in
+    let (R, is_R, it) = summed o fo is_a in
+    let there = both o base_spot k s in
+    let spot_fine = both-fine o base_spot k s fo base-fine in
+    let same : encode R ≡ encode (plus (times k (negative (affine a.x a.y))) (times s base)) =
+      encode-is R there spot_fine it ∙ sym (equation-is k s a fine (omega only k_small) (omega only s_small)) in
+    encoded R is_R ∙ same ∙ ap (λ P. encode (plus (times k (negative P)) (times s base))) (sym is_P)
+
+pub verifying-impl-VerifyingKey-verify-returns {𝓁} : verifying-impl-VerifyingKey-verify-returns-goal {𝓁}
+verifying-impl-VerifyingKey-verify-returns known =
+    let key = known.fields_of-self.bytes in
+    let message = known.args.message.now in
+    let fields = known.fields_of-signature in
+    let A = known.fields_of-self.point in
+    let size = known.ranges-fields_of-signature.signature-r-length in
+    let s = of_little_endian fields.s in
+    let k = hashed (fields.r ++ key ++ message) in
+    let low : ltb s order ≡ true =
+      ap (λ n. ltb n order) (sym known.load-s.ensures.value) ∙ sym known.is_reduced.ensures.value
+      ∙ known.if-not-is_reduced.is in
+    let k_small : k < order = hashed-small (fields.r ++ key ++ message) in
+    let sum = known.sum_of_multiples-sum.result in
+    let sum_is : (a : Spot) → Fine a → Is (negative A) a → (R : Point) × (sum ≡ short R) × Is R (both a base_spot k s) =
+      subst (λ k. (a : Spot) → Fine a → Is (negative A) a → (R : Point) × (sum ≡ short R) × Is R (both a base_spot k s))
+        known.hash-k.ensures.value
+        (subst
+          (λ s. (a : Spot) → Fine a → Is (negative A) a
+            → (R : Point) × (sum ≡ short R) × Is R (both a base_spot known.hash-k.result s))
+          known.load-s.ensures.value
+          (subst
+            (λ P. (a : Spot) → Fine a → Is P a
+              → (R : Point) × (sum ≡ short R) × Is R (both a base_spot known.hash-k.result known.load-s.result))
+            known.negative.ensures.value known.sum_of_multiples-sum.ensures.value)) in
+    let decoded = known.invariant_of-self.decoded in
+    let is_encoded = sum_encoded k s A key sum known.encode.result k_small (grind only low) decoded sum_is
+        known.encode.ensures.value in
+    let judged : known.same.result ≡ verifies known.args.self.now message known.args.signature.now =
+      known.same.ensures.value ∙ ap (λ s. equal s fields.r) is_encoded
+      ∙ sym (with_key key message fields.r fields.s A size decoded low)
+      ∙ ap₂ (λ key signature. verifies key message signature) (sym known.fields_of-self.is) (sym fields.is) in
+    elim known.if-same.branch [
+      | inl way ↦ rw way.value-is (sym judged ∙ way.if-same.is)
+      | inr way ↦
+        rw way.value-is (sym judged ∙ way.if-same.is, sym (ap blamed fields.is ∙ in_range fields.r fields.s size low))
+    ]
+
+pub verifying-impl-VerifyingKey-verify_strict-returns-then-not-is_reduced {𝓁} :
+    verifying-impl-VerifyingKey-verify_strict-returns-then-not-is_reduced-goal {𝓁}
+verifying-impl-VerifyingKey-verify_strict-returns-then-not-is_reduced known =
+    let fields = known.fields_of-signature in
+    let key = known.args.self.now in
+    let message = known.args.message.now in
+    let high : ltb (of_little_endian fields.s) order ≡ false =
+      ap (λ n. ltb n order) (sym known.load.ensures.value) ∙ sym known.is_reduced.ensures.value
+      ∙ known.if-not-is_reduced.is in
+    let size = known.ranges-fields_of-signature.signature-r-length in
+    let refused = ap (verifies key message) fields.is ∙ out_of_range key message fields.r fields.s size high in
+      (rw refused refl, sym (ap blamed fields.is ∙ out_of_range_is_blamed fields.r fields.s size high))
+
+pub verifying-impl-VerifyingKey-verify_strict-returns-else-decompress {𝓁} :
+    verifying-impl-VerifyingKey-verify_strict-returns-else-decompress-goal {𝓁}
+unfolding is_strong
+verifying-impl-VerifyingKey-verify_strict-returns-else-decompress known =
+    let fields = known.fields_of-signature in
+    let size = known.ranges-fields_of-signature.signature-r-length in
+    let low : ltb (of_little_endian fields.s) order ≡ true =
+      ap (λ n. ltb n order) (sym known.load.ensures.value) ∙ sym known.is_reduced.ensures.value
+      ∙ known.if-not-is_reduced.is in
+    let nothing : decompress (take 32 known.args.signature.now) ≡ none =
+      ap (λ t. decompress (take 32 t)) fields.is ∙ ap decompress (front fields.r fields.s size)
+      ∙ sym known.decompress-r.ensures.value ∙ known.in-None.is in
+      (not_strong _ _ _ (rw nothing refl),
+        sym (ap blamed fields.is ∙ in_range fields.r fields.s size low))
+
+pub verifying-impl-VerifyingKey-verify_strict-returns-then-is_weak {𝓁} :
+    verifying-impl-VerifyingKey-verify_strict-returns-then-is_weak-goal {𝓁}
+unfolding is_strong
+verifying-impl-VerifyingKey-verify_strict-returns-then-is_weak known =
+    let fields = known.fields_of-signature in
+    let key = known.args.self.now in
+    let message = known.args.message.now in
+    let signature = known.args.signature.now in
+    let size = known.ranges-fields_of-signature.signature-r-length in
+    let low : ltb (of_little_endian fields.s) order ≡ true =
+      ap (λ n. ltb n order) (sym known.load.ensures.value) ∙ sym known.is_reduced.ensures.value
+      ∙ known.if-not-is_reduced.is in
+    let fair = sym (ap blamed fields.is ∙ in_range fields.r fields.s size low) in
+    let R = known.in-Some.field-0 in
+    let there : decompress (take 32 signature) ≡ some R =
+      ap (λ t. decompress (take 32 t)) fields.is ∙ ap decompress (front fields.r fields.s size)
+      ∙ sym known.decompress-r.ensures.value ∙ known.in-Some.is in
+    let refused : verifies_strictly key message signature ≡ false = elim known.after-if-is_small-2.branch [
+      | inl way ↦
+        let is : is_strong (take 32 signature) ≡ false =
+          rw there (ap not (sym known.is_small.ensures.value ∙ way.if-is_small.is)) in
+        not_strong key message signature is
+      | inr way ↦ weak_key key message signature (sym way.is_weak.ensures.value ∙ way.if-is_weak.is)
+    ] in (refused, fair)
+
+pub verifying-impl-VerifyingKey-verify_strict-returns {𝓁} :
+    verifying-impl-VerifyingKey-verify_strict-returns-goal {𝓁}
+unfolding is_strong
+verifying-impl-VerifyingKey-verify_strict-returns known =
+    let fields = known.fields_of-signature in
+    let key = known.args.self.now in
+    let message = known.args.message.now in
+    let signature = known.args.signature.now in
+    let size = known.ranges-fields_of-signature.signature-r-length in
+    let R = known.in-Some.field-0 in
+    let there : decompress (take 32 signature) ≡ some R =
+      ap (λ t. decompress (take 32 t)) fields.is ∙ ap decompress (front fields.r fields.s size)
+      ∙ sym known.decompress-r.ensures.value ∙ known.in-Some.is in
+    let strong : is_strong (take 32 signature) ≡ true =
+      rw there (ap not (sym known.is_small.ensures.value ∙ known.if-is_small.is)) in
+    let same = strictly key message signature strong
+        (sym known.is_weak.ensures.value ∙ known.if-is_weak.is) in
+    subst
+      (λ (v : Bool).
+        elim known.verify.result [
+          | Ok _ ↦ v ≡ true
+          | Err error ↦ (v ≡ false) × (error.field-0 ≡ blamed signature)
+        ])
+      (sym same) known.verify.ensures.value
+
+-- ---- Pairs of keys
+
+mismatched : (point : Option Point) (Same : Type 0) → ¬ (point ≡ none) → ¬ Same
+    → elim point [
+      | none ↦ MismatchedKeypair ≡ PointDecompression
+      | some _ ↦ (¬ Same) × (MismatchedKeypair ≡ MismatchedKeypair)
+    ]
+mismatched none Same there other = absurd (there refl)
+mismatched (some _) Same there other = (other, refl)
+
+false-ne-true : ¬ (false ≡ true)
+false-ne-true = grind
+
+pub signing-impl-SigningKey-from_keypair_bytes-returns {𝓁} :
+    signing-impl-SigningKey-from_keypair_bytes-returns-goal {𝓁}
+signing-impl-SigningKey-from_keypair_bytes-returns known =
+    let bytes = known.args.bytes.now in
+    let key = known.from_bytes-key.result in
+    let public = known.in_ok-public.field-0 in
+    let seed : key ≡ take 32 bytes = grind only known in
+    let there : (public ≡ drop 32 bytes) × ¬ (decompress (drop 32 bytes) ≡ none) = grind only known in
+    let own : known.fields_of-key.verifying_key ≡ public_key (take 32 bytes) =
+      known.invariant_of-key.matching ∙ ap public_key (sym known.fields_of-key.is ∙ seed) in
+    let compared : known.eq.result ≡ equal (public_key (take 32 bytes)) (drop 32 bytes) =
+      known.eq.ensures.value ∙ ap₂ equal own there.0 in
+    elim known.if-eq.branch [
+      | inl way ↦
+        rw way.value-is (seed, sym ((text_eq-eq _ _).0 (sym compared ∙ way.if-eq.is)))
+      | inr way ↦
+        let other = λ (same : drop 32 bytes ≡ public_key (take 32 bytes)).
+          false-ne-true (sym way.if-eq.is ∙ compared ∙ (text_eq-eq _ _).1 (sym same)) in
+        rw way.value-is (mismatched (decompress (drop 32 bytes)) _ there.1 other)
+    ]
+
+-- The secret number and the signature, from the hash of the secret key.
+number_of : (hash : List ℕ) → ℕ
+number_of hash = of_little_endian (take 32 hash) / 8 * 8 % 2 ^ 254 + 2 ^ 254
+
+its_number : (seed : List ℕ) → number_of (sha512 seed) ≡ secret_number seed
+unfolding number_of secret_number
+its_number seed = refl
+
+signed : (a : ℕ) (prefix public message : List ℕ) → List ℕ
+signed a prefix public message =
+    let r = hashed (prefix ++ message) in
+    let R = encode (times r base) in
+    R ++ little_endian 32 ((r + hashed (R ++ public ++ message) * a) % order)
+
+it_signs : (seed message : List ℕ)
+    → signed (secret_number seed) (drop 32 (sha512 seed)) (public_key seed) message ≡ sign seed message
+unfolding signed sign secret_prefix
+it_signs seed message = refl
+
+-- The secret number is taken modulo the order first, which gives the same point.
+reduced_number : (seed : List ℕ) (secret n : ℕ) → secret ≡ secret_number seed → n ≡ (0 + secret * 1) % order
+    → mult n base_spot ≡ key_spot seed
+reduced_number seed secret n is_secret is =
+    ap (λ n. mult n base_spot) (is ∙ ap (λ n. n % order) {y = secret_number seed} (omega only is_secret))
+      ∙ base-mod (secret_number seed)
+
+-- The coordinates of the key's point.
+its_coordinates : (seed : List ℕ) (n : ℕ) (P : Point) (xy : ℕ × ℕ) → mult n base_spot ≡ key_spot seed
+    → Is P (mult n base_spot)
+    → (xy.0 ≡ mul P.X (inverse P.Z)) × (xy.1 ≡ mul P.Y (inverse P.Z))
+    → (xy.0 ≡ (key_spot seed).x) × (xy.1 ≡ (key_spot seed).y)
+its_coordinates seed n P xy same is_P both_are =
+    let a = key_spot seed in
+    let fine = key-fine seed in
+    let is = subst (Is P) same is_P in
+    (both_are.0 ∙ divided P.X P.Z a.x fine.x_small is.there is.X_is,
+      both_are.1 ∙ divided P.Y P.Z a.y fine.y_small is.there is.Y_is)
+
+pub signing-impl-SigningKey-from_bytes-of_point-requires {𝓁} :
+    signing-impl-SigningKey-from_bytes-of_point-requires-goal {𝓁}
+unfolding number_of bytes_of
+signing-impl-SigningKey-from_bytes-of_point-requires known =
+    let seed = known.args.secret_key.now in
+    let secret = known.secret_number-secret.ensures.value ∙ ap number_of known.SHA512.ensures.value ∙ its_number seed in
+    let P = known.multiple_of_base.result in
+    let same = reduced_number seed known.secret_number-secret.result known.mul_add.result secret
+        known.mul_add.ensures.value in
+    let xy = known.coordinates-x.result in
+    let (x_is, y_is) = its_coordinates seed known.mul_add.result P xy same known.multiple_of_base.ensures.value
+        (known.coordinates-x.ensures.value P known.short.ensures.value) in
+    ap₂ (λ x y. decompress (little_endian 32 (y + x % 2 * 2 ^ 255))) x_is y_is
+      ∙ ap decompress (sym (public_key-is seed)) ∙ public_key-decodes seed
+      ∙ ap some (ap₂ affine (sym x_is) (sym y_is))
+
+pub signing-impl-SigningKey-from_bytes-invariant_of-result {𝓁} :
+    signing-impl-SigningKey-from_bytes-invariant_of-result-goal {𝓁}
+unfolding number_of bytes_of
+signing-impl-SigningKey-from_bytes-invariant_of-result known =
+    let seed = known.args.secret_key.now in
+    let secret = known.secret_number-secret.ensures.value ∙ ap number_of known.SHA512.ensures.value ∙ its_number seed in
+    let P = known.multiple_of_base.result in
+    let same = reduced_number seed known.secret_number-secret.result known.mul_add.result secret
+        known.mul_add.ensures.value in
+    let xy = known.coordinates-x.result in
+    let (x_is, y_is) = its_coordinates seed known.mul_add.result P xy same known.multiple_of_base.ensures.value
+        (known.coordinates-x.ensures.value P known.short.ensures.value) in
+    record {
+      matching =
+        known.of_point.ensures.value ∙ ap₂ (λ x y. little_endian 32 (y + x % 2 * 2 ^ 255)) x_is y_is
+          ∙ sym (public_key-is seed)
+    }
+
+multiple_encoded : (n : ℕ) (P : Point) → n < order → Is P (mult n base_spot) → encode P ≡ encode (times n base)
+multiple_encoded n P small is =
+    encode-is P (mult n base_spot) (mult-fine n base_spot base-fine) is ∙ sym (base_multiple n (omega only small))
+
+pub signing-impl-SigningKey-sign-returns {𝓁} : signing-impl-SigningKey-sign-returns-goal {𝓁}
+unfolding signed number_of
+signing-impl-SigningKey-sign-returns known =
+    let seed = known.fields_of-self.seed in
+    let message = known.args.message.now in
+    let public = known.fields_of-self-verifying_key.bytes in
+    let hash = known.SHA512-secret.result in
+    let a = number_of hash in
+    let prefix = drop 32 hash in
+    let r : known.hash-r.result ≡ hashed (prefix ++ message) =
+      known.hash-r.ensures.value ∙ ap (λ t. hashed (t ++ message)) known.split_at.ensures.rest in
+    let R : known.encode-point.result ≡ encode (times (hashed (prefix ++ message)) base) =
+      known.encode-point.ensures.value known.multiple_of_base.result known.short.ensures.value
+      ∙ multiple_encoded known.hash-r.result known.multiple_of_base.result
+          (subst (λ n. n < order) (sym r) (hashed-small (prefix ++ message)))
+          known.multiple_of_base.ensures.value
+      ∙ ap (λ n. encode (times n base)) r in
+    let k : known.hash-k.result ≡ hashed (encode (times (hashed (prefix ++ message)) base) ++ public ++ message) =
+      known.hash-k.ensures.value ∙ ap (λ t. hashed (t ++ public ++ message)) R in
+    let s = known.store.ensures.value
+      ∙ ap (little_endian 32)
+          (known.mul_add.ensures.value
+            ∙ ap₂ (λ r k. (r + k * known.secret_number.result) % order) r k
+            ∙ ap (λ a. (hashed (prefix ++ message)
+                + hashed (encode (times (hashed (prefix ++ message)) base) ++ public ++ message) * a) % order)
+                known.secret_number.ensures.value) in
+    let whole : known.encode-point.result ++ known.store.result ≡ signed a prefix public message = ap₂ ◌++◌ R s in
+    let is_public : public ≡ public_key seed =
+      sym known.fields_of-self-verifying_key.is ∙ known.invariant_of-self.matching in
+    whole
+      ∙ ap₂ (λ h public. signed (number_of h) (drop 32 h) public message) known.SHA512-secret.ensures.value is_public
+      ∙ ap (λ a. signed a (drop 32 (sha512 seed)) (public_key seed) message) (its_number seed)
+      ∙ it_signs seed message ∙ ap (λ seed. sign seed message) (sym known.fields_of-self.is)

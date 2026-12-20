@@ -1,0 +1,185 @@
+-- Copyright 2026 The ed25519-dalek-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The formulas for points, and their bytes.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Points ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use bit_xor, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌
+from Rattle.ed25519_dalek.crate.needs use
+    point-add-returns-goal, point-add_flat-returns-goal, point-coordinates-returns-goal, point-decompress-returns-goal,
+    point-decompress-returns-in_err-x-goal, point-double-returns-goal, point-encode-returns-goal,
+    point-impl-Flat-turned-returns-goal, point-impl-Prepared-turned-returns-goal, point-is_equal-returns-goal,
+    point-is_small-returns-goal, point-pack-overflow_add-result-goal, point-pack-returns-goal,
+    point-prepare-returns-goal, point-root-returns-goal, point-sixteen-returns-goal
+from Rattle.core.specs.Numbers.Bits use little_endian
+from Rattle.ed25519_dalek.crate.proofs.Bytes use no_difference
+from Rattle.ed25519_dalek.crate.proofs.Field use congruent
+from Rattle.ed25519_dalek.crate.proofs.Powers use cube, root_of_minus_1, seventh
+from Rattle.ed25519_dalek.specs use add, d, decompress, double, encode, mul, p, plus, root, small, sub, x_for
+from Rattle.ed25519_dalek.specs.Lemmas.Field use Same, by_ring, is_sub, minus, same_numbers, sub-small, var
+from Rattle.ed25519_dalek.specs.Lemmas.Multiples use is_mul, mul-small, muls, subs
+from Rattle.ed25519_dalek.specs.Limbs use addend, flat, short, words
+from native.Bits use bit_xor-lt-two-pow, bit_xor_self
+from native.Bool use eqb
+from native.Nat use mod-mul-mod, mul-mod-mod
+from std.Bool use false, true
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, ap₂, refl, sym, ◌∙◌, ◌≡◌
+
+-- ---- Adding and doubling
+
+-- The constant is already multiplied into the second point.
+third : (a b : ℕ) → mul a (mul b (mul 2 d)) ≡ mul (mul (mul a 2) d) b
+unfolding mul
+third a b =
+    mul-mod-mod a (b * (2 * d % p)) p ∙ congruent p (a * (b * (2 * d % p))) (a * 2 * d * b) (a * b) 0 omega
+      ∙ sym (mod-mul-mod (a * 2 * d) b p) ∙ ap (λ n. n * b % p) (sym (mod-mul-mod (a * 2) d p))
+
+fourth : (a b : ℕ) → mul a (add b b) ≡ mul (mul a 2) b
+unfolding mul add
+fourth a b = mul-mod-mod a (b + b) p ∙ ap (λ n. n % p) omega ∙ sym (mod-mul-mod (a * 2) b p)
+
+pub point-add-returns {𝓁} : point-add-returns-goal {𝓁}
+unfolding plus addend
+point-add-returns known = λ Q is_q.
+    let P = known.fields_of-p in
+    let c = third P.t Q.T in
+    let d = fourth P.z Q.Z in
+    grind_qf
+
+-- Twice a product, where the second factor is 1.
+once : (a : ℕ) → mul 2 a ≡ mul (mul a 2) 1
+unfolding mul
+once a = omega
+
+pub point-add_flat-returns {𝓁} : point-add_flat-returns-goal {𝓁}
+unfolding plus flat
+point-add_flat-returns known = λ a is_q.
+    let P = known.fields_of-p in
+    let c = third P.t (mul a.x a.y) in
+    let d = once P.z in
+    grind_qf
+
+pub point-double-returns {𝓁} : point-double-returns-goal {𝓁}
+unfolding double
+point-double-returns known = λ P is_p. grind_qf
+
+pub point-sixteen-returns {𝓁} : point-sixteen-returns-goal {𝓁}
+point-sixteen-returns known = λ P is_p.
+    let one = known.double.ensures.value P is_p in
+    let two = known.double-2.ensures.value (double P) (known.short.ensures.value ∙ ap short one) in
+    let three = known.double-3.ensures.value (double (double P)) (known.short-2.ensures.value ∙ ap short two) in
+    known.double-4.ensures.value (double (double (double P))) (known.short-3.ensures.value ∙ ap short three)
+
+twice_d : 16295367250680780974490674513165176452449235426866156013048779062215315747161 ≡ mul 2 d
+unfolding mul
+twice_d = refl
+
+pub point-prepare-returns {𝓁} : point-prepare-returns-goal {𝓁}
+unfolding addend
+point-prepare-returns known =
+    let same = twice_d in
+    grind_qf
+
+-- What turning a point round does to the three numbers.
+turned_minus : (y x : ℕ) → add y x ≡ sub y (sub 0 x)
+unfolding add sub
+turned_minus y x = omega
+
+turned_plus : (y x : ℕ) → sub y x ≡ add y (sub 0 x)
+unfolding add sub
+turned_plus y x = omega
+
+turned_product : (t k : ℕ) → sub 0 (mul t k) ≡ mul (sub 0 t) k
+turned_product t k =
+    let middle : Same (0 + minus (t * k)) ((0 + minus t) * k) = by_ring (reify var) refl in
+    same_numbers _ _ (sub-small 0 (mul t k)) (mul-small (sub 0 t) k)
+      (subs 0 0 (mul t k) (t * k) refl (is_mul t k) ∙ middle ∙ sym (muls (sub 0 t) (0 + minus t) k k (is_sub 0 t) refl))
+
+pub point-impl-Prepared-turned-returns {𝓁} : point-impl-Prepared-turned-returns-goal {𝓁}
+unfolding addend
+point-impl-Prepared-turned-returns known = λ Q is_q.
+    let minus = turned_minus Q.Y Q.X in
+    let plus = turned_plus Q.Y Q.X in
+    let t2d = turned_product Q.T (mul 2 d) in
+    grind_qf
+
+pub point-impl-Flat-turned-returns {𝓁} : point-impl-Flat-turned-returns-goal {𝓁}
+unfolding flat
+point-impl-Flat-turned-returns known = λ a is_a.
+    let minus = turned_minus a.y a.x in
+    let plus = turned_plus a.y a.x in
+    let t2d = turned_product (mul a.x a.y) (mul 2 d) ∙ ap (λ n. mul n (mul 2 d)) (turned_product a.x a.y) in
+    grind_qf
+
+pub point-is_small-returns {𝓁} : point-is_small-returns-goal {𝓁}
+unfolding small
+point-is_small-returns known =
+    let P = known.args.p in
+    let one = known.double.ensures.value P known.short.ensures.value in
+    let two = known.double-2.ensures.value (double P) (known.short-2.ensures.value ∙ ap short one) in
+    let three = known.double-3.ensures.value (double (double P)) (known.short-3.ensures.value ∙ ap short two) in
+    let it : known.short-p.result ≡ short (double (double (double P))) = known.short-p.ensures.value ∙ ap short three in
+    grind_qf
+
+pub point-pack-overflow_add-result {𝓁} : point-pack-overflow_add-result-goal {𝓁}
+point-pack-overflow_add-result known = omega
+
+pub point-pack-returns {𝓁} : point-pack-returns-goal {𝓁}
+point-pack-returns known =
+    let x = known.fields_of-x in
+    let y = known.fields_of-y in
+    let number : words y.w0 y.w1 y.w2 (y.w3 + x.w0 % 2 * 2 ^ 63 % 2 ^ 64)
+        ≡ known.number-y.result + known.number-x.result % 2 * 2 ^ 255 =
+        omega only (x.is, y.is) in
+    known.store.ensures.value
+      ∙ ap (little_endian 32)
+          (number ∙ ap₂ (λ x y. y + x % 2 * 2 ^ 255) known.number-x.ensures.value.0 known.number-y.ensures.value.0)
+
+pub point-coordinates-returns {𝓁} : point-coordinates-returns-goal {𝓁}
+point-coordinates-returns known = λ P is_p. grind_qf
+
+pub point-encode-returns {𝓁} : point-encode-returns-goal {𝓁}
+unfolding encode
+point-encode-returns known = λ P is_p.
+    let (is_x, is_y) = known.coordinates-x.ensures.value P is_p in
+    known.pack.ensures.value ∙ ap₂ (λ x y. little_endian 32 (y + x % 2 * 2 ^ 255)) is_x is_y
+
+-- ---- Without a branch
+
+pub point-is_equal-returns {𝓁} : point-is_equal-returns-goal {𝓁}
+point-is_equal-returns known =
+    let a = known.args.a in
+    let b = known.args.b in
+    let small : bit_xor a b < 2 ^ 4 = bit_xor-lt-two-pow 4 a b known.requires.0 known.requires.1 in
+    let way : (a ≡ b) ⊎ ¬ (a ≡ b) = omega in
+    elim way [
+      | inl same ↦
+          let none : bit_xor a b ≡ 0 = ap (bit_xor a) (sym same) ∙ bit_xor_self a in
+          let yes : eqb a b ≡ true = grind only same in
+          rw (none, yes) refl
+      | inr other ↦
+          let some : ¬ (bit_xor a b ≡ 0) = λ none. other (no_difference a b none) in
+          let no : eqb a b ≡ false = grind only other in
+          rw no (omega only (small, some))
+    ]
+
+-- ---- Square roots
+
+pub point-root-returns {𝓁} : point-root-returns-goal {𝓁}
+unfolding root
+point-root-returns known =
+    let cubed = cube known.args.v in
+    let more = seventh known.args.v in
+    let root = root_of_minus_1 in
+    grind_qf
+
+pub point-decompress-returns-in_err-x {𝓁} : point-decompress-returns-in_err-x-goal {𝓁}
+unfolding decompress x_for
+point-decompress-returns-in_err-x known = grind_qf
+
+pub point-decompress-returns {𝓁} : point-decompress-returns-goal {𝓁}
+unfolding decompress x_for
+point-decompress-returns known = grind_qf

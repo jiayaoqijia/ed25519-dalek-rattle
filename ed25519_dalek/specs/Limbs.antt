@@ -1,0 +1,77 @@
+-- Copyright 2026 The ed25519-dalek-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What the machine words of this library stand for. Only contracts of private functions mention it.
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌<◌, ◌^◌
+from Rattle.ed25519_dalek.specs use Point, add, d, double, mul, sub
+from Rattle.ed25519_dalek.specs.Lemmas.Curve use Spot
+
+-- Five limbs of 51 bits.
+abbrev pub limbs : (l0 l1 l2 l3 l4 : ℕ) → ℕ
+limbs l0 l1 l2 l3 l4 = l0 + l1 * 2 ^ 51 + l2 * 2 ^ 102 + l3 * 2 ^ 153 + l4 * 2 ^ 204
+
+-- A product leaves its limbs below this, and a few of those can be added up before the next product.
+abbrev pub Tight : (l0 l1 l2 l3 l4 : ℕ) → Type 0
+Tight l0 l1 l2 l3 l4 =
+    (l0 < 2 ^ 51 + 2 ^ 13) × (l1 < 2 ^ 51 + 2 ^ 13) × (l2 < 2 ^ 51 + 2 ^ 13) × (l3 < 2 ^ 51 + 2 ^ 13)
+    × (l4 < 2 ^ 51 + 2 ^ 13)
+
+abbrev pub Loose : (l0 l1 l2 l3 l4 : ℕ) → Type 0
+Loose l0 l1 l2 l3 l4 = (l0 < 2 ^ 54) × (l1 < 2 ^ 54) × (l2 < 2 ^ 54) × (l3 < 2 ^ 54) × (l4 < 2 ^ 54)
+
+-- Four words of 64 bits.
+abbrev pub words : (w0 w1 w2 w3 : ℕ) → ℕ
+words w0 w1 w2 w3 = w0 + w1 * 2 ^ 64 + w2 * 2 ^ 128 + w3 * 2 ^ 192
+
+-- Six limbs of 42 bits.
+abbrev pub limbs_42 : (l0 l1 l2 l3 l4 l5 : ℕ) → ℕ
+limbs_42 l0 l1 l2 l3 l4 l5 = l0 + l1 * 2 ^ 42 + l2 * 2 ^ 84 + l3 * 2 ^ 126 + l4 * 2 ^ 168 + l5 * 2 ^ 210
+
+abbrev pub Small : (l0 l1 l2 l3 l4 l5 : ℕ) → Type 0
+Small l0 l1 l2 l3 l4 l5 =
+    (l0 < 2 ^ 42) × (l1 < 2 ^ 42) × (l2 < 2 ^ 42) × (l3 < 2 ^ 42) × (l4 < 2 ^ 42) × (l5 < 2 ^ 42)
+
+-- ---- Points
+
+-- What of a point Q an addition P + Q needs: Y - X, Y + X, 2 d T and 2 Z.
+pub record Addend : Type 0 where
+  pub minus : ℕ
+  pub plus : ℕ
+  pub t2d : ℕ
+  pub z2 : ℕ
+
+unfoldable pub addend : Point → Addend
+addend Q = record { minus = sub Q.Y Q.X; plus = add Q.Y Q.X; t2d = mul Q.T (mul 2 d); z2 = add Q.Z Q.Z }
+
+-- The same of a point (x, y), where Z is 1.
+pub record FlatAddend : Type 0 where
+  pub minus : ℕ
+  pub plus : ℕ
+  pub t2d : ℕ
+
+unfoldable pub flat : Spot → FlatAddend
+flat a = record { minus = sub a.y a.x; plus = add a.y a.x; t2d = mul (mul a.x a.y) (mul 2 d) }
+
+-- The numbers E, F, G and H of both formulas, and the point that their products are.
+pub record Factors : Type 0 where
+  pub E : ℕ
+  pub F : ℕ
+  pub G : ℕ
+  pub H : ℕ
+
+abbrev pub whole : Factors → Point
+whole s = record { X = mul s.E s.F; Y = mul s.G s.H; T = mul s.E s.H; Z = mul s.F s.G }
+
+-- A point without its T, which doubling and encoding don't use.
+pub record ShortPoint : Type 0 where
+  pub X : ℕ
+  pub Y : ℕ
+  pub Z : ℕ
+
+abbrev pub short : Point → ShortPoint
+short P = record { X = P.X; Y = P.Y; Z = P.Z }
+
+-- 16 P
+abbrev pub sixteen : Point → Point
+sixteen P = double (double (double (double P)))

@@ -1,0 +1,207 @@
+-- Copyright 2026 The ed25519-dalek-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The two tables of the base point's multiples. The proof checker computes all 385 rows.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Table ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound
+from Rattle.ed25519_dalek.crate.contracts use table-COMB-value, table-WIDE-value
+from Rattle.ed25519_dalek.specs use Point, add, base, d, double, mul, neutral, p, plus, sub
+from Rattle.ed25519_dalek.specs.Lemmas.Curve use
+    Fine, Spot, join, join-associative, join-commutative, join-fine, join-zero, zero-fine, zero_spot
+from Rattle.ed25519_dalek.specs.Lemmas.Field use Same, by_ring, Zero, cancel, is_sub, minus, multiplied, sub-small, var
+from Rattle.ed25519_dalek.specs.Lemmas.Multiples use
+    Is, add-small, adds, double-is, double-mult, is_add, is_mul, mul-small, mult, mult-fine, mult-mult, mult-one, muls,
+    neutral-is, plus-is, subs
+from Rattle.ed25519_dalek.specs.Lemmas.Signing use base-fine, base-is, base_spot
+from Rattle.ed25519_dalek.specs.Limbs use limbs, sixteen
+from native.Bool use eqb, ltb
+from native.List use get_elem?, get_elem?-eq-get_or, get_or
+from native.Nat use mod-eq_of_lt, pow-suc, pow-zero
+from std.Bool use Bool, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Option use some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- Five limbs of a row, from the k-th on.
+pub part : (row : List ℕ) (k : ℕ) → ℕ
+part row k =
+    limbs (get_or row k 0) (get_or row (k + 1) 0) (get_or row (k + 2) 0) (get_or row (k + 3) 0) (get_or row (k + 4) 0)
+
+pub small_part : (row : List ℕ) (k : ℕ) → Bool
+small_part row k =
+    ltb (get_or row k 0) (2 ^ 51) && (ltb (get_or row (k + 1) 0) (2 ^ 51) && (ltb (get_or row (k + 2) 0) (2 ^ 51)
+      && (ltb (get_or row (k + 3) 0) (2 ^ 51) && ltb (get_or row (k + 4) 0) (2 ^ 51))))
+
+-- Whether a row has the three numbers of P. They are compared with Z multiplied in, so that nothing is divided.
+pub fits : Point → List ℕ → Bool
+fits P row =
+    (small_part row 0 && eqb (mul (part row 0) P.Z) (sub P.Y P.X))
+      && ((small_part row 5 && eqb (mul (part row 5) P.Z) (add P.Y P.X))
+        && (small_part row 10 && eqb (mul (part row 10) P.Z) (mul P.T (mul 2 d))))
+
+-- Each row is `step` more than the one before it.
+pub check : (step next : Point) → List (List ℕ) → Bool
+check step next [] = true
+check step next (row ∷ rest) = fits next row && check step (plus next step) rest
+
+-- Each group is 256 times the one before it.
+check_groups : Point → List (List (List ℕ)) → Bool
+check_groups P [] = true
+check_groups P (group ∷ rest) = check P P group && check_groups (sixteen (sixteen P)) rest
+
+comb_fits {𝓁} : check_groups base (table-COMB-value {𝓁}) ≡ true
+unfolding check_groups check fits part small_part plus double add sub mul
+comb_fits = refl
+
+wide_fits {𝓁} : check base neutral (table-WIDE-value {𝓁}) ≡ true
+unfolding check fits part small_part plus add sub mul
+wide_fits = refl
+
+-- A point P for the spot a, whose numbers a row has.
+pub record Fits (row : List ℕ) (a : Spot) : Type 0 where
+  pub P : Point
+  pub is : Is P a
+  pub fine : Fine a
+  pub fit : fits P row ≡ true
+
+row_fits : (j : ℕ) (S N : Point) (s n : Spot) (table : List (List ℕ)) {row : List ℕ}
+    → Fine s → Fine n → Is S s → Is N n → check S N table ≡ true → get_elem? table j ≡ some row
+    → Fits row (join n (mult j s))
+unfolding check mult
+row_fits j S N s n [] fs fn is_s is_n all found = absurd (grind only found)
+row_fits zero S N s n (row ∷ rest) {row = it} fs fn is_s is_n all found =
+    let here : fits N row ≡ true = grind only all in
+    let same : row ≡ it = grind only found in
+    let spot : n ≡ join n zero_spot = sym (join-commutative n zero_spot ∙ join-zero n fn) in
+    subst (Fits it) spot
+      (record { P = N; is = is_n; fine = fn; fit = ap (fits N) (sym same) ∙ here })
+row_fits (suc j) S N s n (row ∷ rest) {row = it} fs fn is_s is_n all found =
+    let more : check S (plus N S) rest ≡ true = grind only all in
+    subst (Fits it) (join-associative n s (mult j s) fn fs (mult-fine j s fs))
+      (row_fits j S (plus N S) s (join n s) rest fs (join-fine n s fn fs) is_s (plus-is N S n s fn fs is_n is_s) more
+        found)
+
+pub record Group (group : List (List ℕ)) (a : Spot) : Type 0 where
+  pub P : Point
+  pub is : Is P a
+  pub fine : Fine a
+  pub fit : check P P group ≡ true
+
+-- Four doublings.
+pub sixteen-is : (P : Point) (a : Spot) → Fine a → Is P a → Is (sixteen P) (mult 16 a)
+sixteen-is P a fa is =
+    let a2 = join a a in
+    let f2 = join-fine a a fa fa in
+    let a4 = join a2 a2 in
+    let f4 = join-fine a2 a2 f2 f2 in
+    let a8 = join a4 a4 in
+    let f8 = join-fine a4 a4 f4 f4 in
+    let last = double-is _ a8 f8 (double-is _ a4 f4 (double-is _ a2 f2 (double-is P a fa is))) in
+    let spot : join a8 a8 ≡ mult 16 a =
+      sym (mult-one (join a8 a8) (join-fine a8 a8 f8 f8)) ∙ double-mult 1 a8 f8 ∙ double-mult 2 a4 f4
+      ∙ double-mult 4 a2 f2 ∙ double-mult 8 a fa in
+    subst (Is (sixteen P)) spot last
+
+group_fits : (i : ℕ) (P : Point) (a : Spot) (table : List (List (List ℕ))) {group : List (List ℕ)}
+    → Fine a → Is P a → check_groups P table ≡ true → get_elem? table i ≡ some group
+    → Group group (mult (256 ^ i) a)
+unfolding check_groups
+group_fits i P a [] fa is all found = absurd (grind only found)
+group_fits zero P a (group ∷ rest) {group = it} fa is all found =
+    let here : check P P group ≡ true = grind only all in
+    let same : group ≡ it = grind only found in
+    let spot : a ≡ mult (256 ^ 0) a = sym (mult-one a fa) ∙ ap (λ k. mult k a) (sym (pow-zero 256)) in
+    subst (Group it) spot (record { P = P; is = is; fine = fa; fit = ap (check P P) (sym same) ∙ here })
+group_fits (suc i) P a (group ∷ rest) {group = it} fa is all found =
+    let more : check_groups (sixteen (sixteen P)) rest ≡ true = grind only all in
+    let b = mult 16 a in
+    let fb = mult-fine 16 a fa in
+    let next = sixteen-is (sixteen P) b fb (sixteen-is P a fa is) in
+    let spot : mult (256 ^ i) (mult 16 b) ≡ mult (256 ^ suc i) a =
+      ap (mult (256 ^ i)) (mult-mult 16 16 a fa) ∙ mult-mult (256 ^ i) 256 a fa
+      ∙ ap (λ k. mult k a) (sym (pow-suc 256 i)) in
+    subst (Group it) spot (group_fits i (sixteen (sixteen P)) (mult 16 b) rest (mult-fine 16 b fb) next more found)
+
+-- ---- The rows as the code reads them
+
+is_at : (row : List ℕ) (k : ℕ) {v : ℕ} → get_elem? row k ≡ some v → get_or row k 0 ≡ v
+is_at row k found = grind only (found, get_elem?-eq-get_or row 0 (at_bound row k found))
+
+-- What a row says about a point.
+pub record Says (row : List ℕ) (a : Spot) : Type 0 where
+  pub small-0 : small_part row 0 ≡ true
+  pub small-5 : small_part row 5 ≡ true
+  pub small-10 : small_part row 10 ≡ true
+  pub minus_is : part row 0 % p ≡ sub a.y a.x
+  pub plus_is : part row 5 % p ≡ add a.y a.x
+  pub t2d_is : part row 10 % p ≡ mul (mul a.x a.y) (mul 2 d)
+
+-- n is m if it is when both are multiplied by Z.
+divided : (m n Z : ℕ) → n < p → ¬ Zero Z → Same (mul m Z) (n * Z) → m % p ≡ n
+divided m n Z small there same = cancel m n Z there (sym (is_mul m Z) ∙ same) ∙ mod-eq_of_lt small
+
+says : (row : List ℕ) (a : Spot) → Fits row a → Says row a
+unfolding fits
+says row a it =
+    let P = it.P in
+    let is = it.is in
+    let Z = P.Z in
+    let x = a.x in
+    let y = a.y in
+    let k = mul 2 d in
+    let checks : ((small_part row 0 ≡ true) × (mul (part row 0) Z ≡ sub P.Y P.X))
+        × ((small_part row 5 ≡ true) × (mul (part row 5) Z ≡ add P.Y P.X))
+        × ((small_part row 10 ≡ true) × (mul (part row 10) Z ≡ mul P.T k)) =
+      grind only it.fit in
+    let minus_way : Same (y * Z + minus (x * Z)) ((y + minus x) * Z) = by_ring (reify var) refl in
+    let plus_way : Same (y * Z + x * Z) ((y + x) * Z) = by_ring (reify var) refl in
+    let t2d_way : Same (x * y * Z * k) (x * y * k * Z) = by_ring (reify var) refl in
+    record
+      { small-0 = checks.0.0; small-5 = checks.1.0; small-10 = checks.2.0;
+        minus_is =
+          divided _ _ Z (sub-small y x) is.there
+            (ap (λ n. n % p) checks.0.1 ∙ subs _ _ _ _ is.Y_is is.X_is ∙ minus_way
+              ∙ multiplied _ _ Z Z (sym (is_sub y x)) refl);
+        plus_is =
+          divided _ _ Z (add-small y x) is.there
+            (ap (λ n. n % p) checks.1.1 ∙ adds _ _ _ _ is.Y_is is.X_is ∙ plus_way
+              ∙ multiplied _ _ Z Z (sym (is_add y x)) refl);
+        t2d_is =
+          divided _ _ Z (mul-small (mul x y) k) is.there
+            (ap (λ n. n % p) checks.2.1 ∙ muls _ _ k k is.T_is refl ∙ t2d_way
+              ∙ multiplied _ _ Z Z (sym (muls _ _ k k (is_mul x y) refl)) refl) }
+
+-- Five elements of a row are small, and together they are the part.
+pub five : (row : List ℕ) (k : ℕ) {v0 v1 v2 v3 v4 : ℕ} → small_part row k ≡ true
+    → get_elem? row k ≡ some v0 → get_elem? row (k + 1) ≡ some v1 → get_elem? row (k + 2) ≡ some v2
+    → get_elem? row (k + 3) ≡ some v3 → get_elem? row (k + 4) ≡ some v4
+    → ((v0 < 2 ^ 51) × (v1 < 2 ^ 51) × (v2 < 2 ^ 51) × (v3 < 2 ^ 51) × (v4 < 2 ^ 51))
+      × (limbs v0 v1 v2 v3 v4 ≡ part row k)
+unfolding small_part part
+five row k fine f0 f1 f2 f3 f4 =
+    grind only (fine, is_at row k f0, is_at row (k + 1) f1, is_at row (k + 2) f2, is_at row (k + 3) f3,
+      is_at row (k + 4) f4)
+
+-- Row j of group i is (j + 1) * 256^i times the base point.
+pub comb_says {𝓁} : (i j : ℕ) {group : List (List ℕ)} {row : List ℕ}
+    → get_elem? (table-COMB-value {𝓁}) i ≡ some group → get_elem? group j ≡ some row
+    → Says row (mult ((j + 1) * 256 ^ i) base_spot)
+unfolding mult
+comb_says i j {group = group} {row = row} found there =
+    let it = group_fits i base base_spot _ base-fine base-is (comb_fits {𝓁}) found in
+    let a = mult (256 ^ i) base_spot in
+    let spot : join a (mult j a) ≡ mult ((j + 1) * 256 ^ i) base_spot =
+      mult-mult (suc j) (256 ^ i) base_spot base-fine ∙ ap (λ k. mult (k * 256 ^ i) base_spot) omega in
+    says row _ (subst (Fits row) spot (row_fits j it.P it.P a a group it.fine it.fine it.is it.is it.fit there))
+
+pub wide_says {𝓁} : (j : ℕ) {row : List ℕ} → get_elem? (table-WIDE-value {𝓁}) j ≡ some row
+    → Says row (mult j base_spot)
+wide_says j {row = row} found =
+    let fine = mult-fine j base_spot base-fine in
+    says row _
+      (subst (Fits row) (join-zero (mult j base_spot) fine)
+        (row_fits j base neutral base_spot zero_spot _ base-fine zero-fine base-is neutral-is (wide_fits {𝓁}) found))

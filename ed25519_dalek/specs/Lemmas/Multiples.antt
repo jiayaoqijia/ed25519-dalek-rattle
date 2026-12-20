@@ -1,0 +1,264 @@
+-- Copyright 2026 The ed25519-dalek-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Multiples of a point, and that the definition's formulas compute them.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌
+from Rattle.ed25519_dalek.specs use
+    Point, add, affine, d, double, encode, inverse, little_endian, mul, negative, neutral, p, plus, sub, sum_from, times
+from Rattle.ed25519_dalek.specs.Lemmas.Curve use
+    Fine, Spot, join, join-associative, join-commutative, join-fine, join-x, join-y, join-zero, opposite, under,
+    zero-fine, zero_spot
+from Rattle.ed25519_dalek.specs.Lemmas.Field use
+    Same, Zero, added, borrow, by_ring, cancel, change, inverse-is, is_mod, is_sub, minus, multiplied, product-ne,
+    same_numbers, var
+from native.Bool use eqb
+from native.Nat use mod-lt, pow-suc
+from std.Bool use cond
+from std.List use List
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Multiples
+
+unfoldable pub mult : ℕ → Spot → Spot
+mult zero b = zero_spot
+mult (suc n) b = join b (mult n b)
+
+pub mult-fine : (n : ℕ) (b : Spot) → Fine b → Fine (mult n b)
+unfolding mult
+mult-fine zero b fine = zero-fine
+mult-fine (suc n) b fine = join-fine b (mult n b) fine (mult-fine n b fine)
+
+pub mult-add : (m n : ℕ) (b : Spot) → Fine b → mult (m + n) b ≡ join (mult m b) (mult n b)
+unfolding mult
+mult-add zero n b fine = ap (λ k. mult k b) {y = n} omega ∙ sym (join-zero (mult n b) (mult-fine n b fine))
+mult-add (suc m) n b fine =
+    ap (λ k. mult k b) {y = suc (m + n)} omega ∙ ap (join b) (mult-add m n b fine)
+      ∙ sym (join-associative b (mult m b) (mult n b) fine (mult-fine m b fine) (mult-fine n b fine))
+
+pub mult-one : (b : Spot) → Fine b → mult 1 b ≡ b
+unfolding mult
+mult-one b fine = join-commutative b zero_spot ∙ join-zero b fine
+
+pub mult-zero_spot : (n : ℕ) → mult n zero_spot ≡ zero_spot
+unfolding mult
+mult-zero_spot zero = refl
+mult-zero_spot (suc n) = join-zero (mult n zero_spot) (mult-fine n zero_spot zero-fine) ∙ mult-zero_spot n
+
+pub mult-mult : (m n : ℕ) (b : Spot) → Fine b → mult m (mult n b) ≡ mult (m * n) b
+unfolding mult
+mult-mult zero n b fine = ap (λ k. mult k b) {x = 0} {y = 0 * n} omega
+mult-mult (suc m) n b fine =
+    ap (join (mult n b)) (mult-mult m n b fine) ∙ sym (mult-add n (m * n) b fine)
+      ∙ ap (λ k. mult k b) {y = suc m * n} omega
+
+-- The multiples of a point whose n-th multiple is neutral only depend on the factor modulo n.
+pub mult-mod : (m n : ℕ) (b : Spot) → Fine b → mult n b ≡ zero_spot → mult (m % n) b ≡ mult m b
+mult-mod m n b fine round =
+    let whole : mult (m / n * n) b ≡ zero_spot =
+      sym (mult-mult (m / n) n b fine) ∙ ap (mult (m / n)) round ∙ mult-zero_spot (m / n) in
+    sym (join-zero (mult (m % n) b) (mult-fine (m % n) b fine)) ∙ ap (λ a. join a (mult (m % n) b)) (sym whole)
+      ∙ sym (mult-add (m / n * n) (m % n) b fine) ∙ ap (λ k. mult k b) {y = m} omega
+
+-- ---- The definition's points
+
+-- P are four numbers for the point a.
+pub record Is (P : Point) (a : Spot) : Type 0 where
+  pub there : ¬ Zero P.Z
+  pub X_is : Same P.X (a.x * P.Z)
+  pub Y_is : Same P.Y (a.y * P.Z)
+  pub T_is : Same P.T (a.x * a.y * P.Z)
+
+pub neutral-is : Is neutral zero_spot
+neutral-is = record { there = omega; X_is = refl; Y_is = refl; T_is = refl }
+
+pub affine-is : (a : Spot) → Is (affine a.x a.y) a
+unfolding mul
+affine-is a =
+    record
+      { there = omega; X_is = ap (λ x. x % p) omega; Y_is = ap (λ x. x % p) omega;
+        T_is = is_mod (a.x * a.y) ∙ ap (λ x. x % p) omega }
+
+-- The last step of both formulas, with E / G and H / F for the coordinates.
+assemble : (E F G H w v f g : ℕ) (c : Spot) → ¬ Zero w → ¬ Zero v → ¬ Zero f → ¬ Zero g
+    → Same E (w * (c.x * f)) → Same F (v * g) → Same G (w * f) → Same H (v * (c.y * g))
+    → Is (record { X = mul E F; Y = mul G H; T = mul E H; Z = mul F G }) c
+unfolding mul
+assemble E F G H w v f g c w_there v_there f_there g_there is_e is_f is_g is_h =
+    let x = c.x in
+    let y = c.y in
+    let z : Same (F * G) (v * g * (w * f)) = multiplied _ _ _ _ is_f is_g in
+    let zz : Same (v * g * (w * f)) (F * G % p) = sym z ∙ sym (is_mod (F * G)) in
+    let for_x : Same (w * (x * f) * (v * g)) (x * (v * g * (w * f))) = by_ring (reify var) refl in
+    let for_y : Same (w * f * (v * (y * g))) (y * (v * g * (w * f))) = by_ring (reify var) refl in
+    let for_t : Same (w * (x * f) * (v * (y * g))) (x * y * (v * g * (w * f))) = by_ring (reify var) refl in
+    record
+      { there = λ is. product-ne _ _ (product-ne v g v_there g_there) (product-ne w f w_there f_there) (zz ∙ is);
+        X_is = is_mod (E * F) ∙ multiplied _ _ _ _ is_e is_f ∙ for_x ∙ multiplied x x _ _ refl zz;
+        Y_is = is_mod (G * H) ∙ multiplied _ _ _ _ is_g is_h ∙ for_y ∙ multiplied y y _ _ refl zz;
+        T_is = is_mod (E * H) ∙ multiplied _ _ _ _ is_e is_h ∙ for_t ∙ multiplied (x * y) (x * y) _ _ refl zz }
+
+pub is_add : (a b : ℕ) → Same (add a b) (a + b)
+unfolding add
+is_add a b = is_mod (a + b)
+
+pub add-small : (a b : ℕ) → add a b < p
+unfolding add
+add-small a b = mod-lt _ omega
+
+pub is_mul : (a b : ℕ) → Same (mul a b) (a * b)
+unfolding mul
+is_mul a b = is_mod (a * b)
+
+-- The same for numbers that are known only modulo p.
+pub adds : (a b c e : ℕ) → Same a b → Same c e → Same (add a c) (b + e)
+adds a b c e one other = is_add a c ∙ added a b c e one other
+
+pub subs : (a b c e : ℕ) → Same a b → Same c e → Same (sub a c) (b + minus e)
+subs a b c e one other = is_sub a c ∙ added a b _ _ one (multiplied (p - 1) (p - 1) c e refl other)
+
+pub muls : (a b c e : ℕ) → Same a b → Same c e → Same (mul a c) (b * e)
+muls a b c e one other = is_mul a c ∙ multiplied a b c e one other
+
+pub plus-is : (P Q : Point) (a b : Spot) → Fine a → Fine b → Is P a → Is Q b → Is (plus P Q) (join a b)
+unfolding plus
+plus-is P Q a b one other first second =
+    let x = P.Z in
+    let y = Q.Z in
+    let t = d * a.x * b.x * a.y * b.y in
+    let f = 1 + t in
+    let g = 1 + minus t in
+    let w = 2 * x * y in
+    let (f_there, g_there) = under a b one other in
+    let w_there = product-ne (2 * x) y (product-ne 2 x omega first.there) second.there in
+    let is_a =
+      muls _ _ _ _ (subs _ _ _ _ first.Y_is first.X_is) (subs _ _ _ _ second.Y_is second.X_is) in
+    let is_b =
+      muls _ _ _ _ (adds _ _ _ _ first.Y_is first.X_is) (adds _ _ _ _ second.Y_is second.X_is) in
+    let is_c = muls _ _ _ _ (muls _ _ d d (muls _ _ 2 2 first.T_is refl) refl) second.T_is in
+    let is_d = muls _ _ y y (muls x x 2 2 refl refl) refl in
+    let e_is : Same _ (w * (a.x * b.y + a.y * b.x)) = subs _ _ _ _ is_b is_a ∙ by_ring (reify var) refl in
+    let f_is : Same _ (w * g) = subs _ _ _ _ is_d is_c ∙ by_ring (reify var) refl in
+    let g_is : Same _ (w * f) = adds _ _ _ _ is_d is_c ∙ by_ring (reify var) refl in
+    let h_is : Same _ (w * (a.y * b.y + a.x * b.x)) = adds _ _ _ _ is_b is_a ∙ by_ring (reify var) refl in
+    assemble _ _ _ _ w w f g (join a b) w_there w_there f_there g_there
+      (e_is ∙ multiplied w w _ _ refl (sym (join-x a b one other))) f_is g_is
+      (h_is ∙ multiplied w w _ _ refl (sym (join-y a b one other)))
+
+pub double-is : (P : Point) (a : Spot) → Fine a → Is P a → Is (double P) (join a a)
+unfolding double
+double-is P a one first =
+    let z = P.Z in
+    let x = a.x in
+    let y = a.y in
+    let t = d * x * x * y * y in
+    let f = 1 + t in
+    let g = 1 + minus t in
+    let v = z * z in
+    let w = minus v in
+    let (f_there, g_there) = under a a one one in
+    let v_there = product-ne z z first.there first.there in
+    let w_there = product-ne (p - 1) v omega v_there in
+    let is_a = muls _ _ _ _ first.X_is first.X_is in
+    let is_b = muls _ _ _ _ first.Y_is first.Y_is in
+    let is_c = muls 2 2 _ _ refl (muls z z z z refl refl) in
+    let is_both = adds _ _ _ _ first.X_is first.Y_is in
+    let is_h = adds _ _ _ _ is_a is_b in
+    let is_g = subs _ _ _ _ is_a is_b in
+    let e_is : Same _ (w * (x * y + y * x)) =
+      subs _ _ _ _ is_h (muls _ _ _ _ is_both is_both) ∙ by_ring (reify var) refl in
+    let g_is : Same _ (w * f) = is_g ∙ borrow _ _ _ _ (change _ _ 0 v one.on) (by_ring (reify var) refl) in
+    let f_is : Same _ (v * g) =
+      adds _ _ _ _ is_c is_g ∙ borrow _ _ _ _ (change _ _ 0 v one.on) (by_ring (reify var) refl) in
+    let h_is : Same _ (v * (y * y + x * x)) = is_h ∙ by_ring (reify var) refl in
+    assemble _ _ _ _ w v f g (join a a) w_there v_there f_there g_there
+      (e_is ∙ multiplied w w _ _ refl (sym (join-x a a one one))) f_is g_is
+      (h_is ∙ multiplied v v _ _ refl (sym (join-y a a one one)))
+
+pub negative-is : (P : Point) (a : Spot) → Is P a → Is (negative P) (opposite a)
+negative-is P a first =
+    let z = P.Z in
+    let turn : (n x : ℕ) → Same n (x * z) → Same (sub 0 n) (sub 0 x * z) = λ n x is.
+      let start : Same (0 + minus (x * z)) ((0 + minus x) * z) = by_ring (reify var) refl in
+      subs 0 0 n (x * z) refl is ∙ start ∙ multiplied _ _ z z (sym (is_sub 0 x)) refl in
+    let both : Same (sub 0 (a.x * a.y)) (sub 0 a.x * a.y) =
+      let start : Same (0 + minus (a.x * a.y)) ((0 + minus a.x) * a.y) = by_ring (reify var) refl in
+      is_sub 0 (a.x * a.y) ∙ start ∙ multiplied _ _ a.y a.y (sym (is_sub 0 a.x)) refl in
+    record
+      { there = first.there; X_is = turn _ _ first.X_is; Y_is = first.Y_is;
+        T_is = turn _ _ first.T_is ∙ multiplied _ _ z z both refl }
+
+pub double-mult : (n : ℕ) (b : Spot) → Fine b → mult n (join b b) ≡ mult (2 * n) b
+unfolding mult
+double-mult n b fine =
+    let two : join b b ≡ mult 2 b = ap (join b) (sym (join-commutative b zero_spot ∙ join-zero b fine)) in
+    ap (mult n) two ∙ mult-mult n 2 b fine ∙ ap (λ k. mult k b) {y = 2 * n} omega
+
+-- The bits of n below 2^bits, as `times` goes through them.
+pub sum_from-is : (bits n : ℕ) (S P : Point) (s b : Spot) → Fine s → Fine b → Is S s → Is P b → n < 2 ^ bits
+    → Is (sum_from bits n S P) (join s (mult n b))
+unfolding sum_from mult
+sum_from-is zero n S P s b s_fine b_fine is_s is_p small =
+    let none : zero_spot ≡ mult n b = ap (λ k. mult k b) {x = 0} (omega only small) in
+    let same : s ≡ join s (mult n b) =
+      sym (join-commutative s zero_spot ∙ join-zero s s_fine) ∙ ap (join s) none in
+    subst (Is S) same is_s
+sum_from-is (suc bits) n S P s b s_fine b_fine is_s is_p small =
+    let way : (n % 2 ≡ 0) ⊎ (n % 2 ≡ 1) = omega in
+    let k = n / 2 in
+    let k_small : k < 2 ^ bits = omega only (small, pow-suc 2 bits) in
+    let twice = join-fine b b b_fine b_fine in
+    let power = double-is P b b_fine is_p in
+    elim way [
+      | inl even ↦
+        let next = sum_from-is bits k S (double P) s (join b b) s_fine twice is_s power k_small in
+        let n_is : 2 * k ≡ n = omega only even in
+        let spots : join s (mult k (join b b)) ≡ join s (mult n b) =
+          ap (join s) (double-mult k b b_fine ∙ ap (λ k. mult k b) n_is) in
+        let points : sum_from bits k S (double P) ≡ sum_from (suc bits) n S P =
+          ap (λ r. sum_from bits k (cond (eqb r 1) (plus S P) S) (double P)) (sym even) in
+        subst (λ Q. Is Q (join s (mult n b))) points (subst (Is _) spots next)
+      | inr odd ↦
+        let next =
+          sum_from-is bits k (plus S P) (double P) (join s b) (join b b) (join-fine s b s_fine b_fine) twice
+            (plus-is S P s b s_fine b_fine is_s is_p) power k_small in
+        let n_is : suc (2 * k) ≡ n = omega only odd in
+        let spots : join (join s b) (mult k (join b b)) ≡ join s (mult n b) =
+          ap (join (join s b)) (double-mult k b b_fine)
+            ∙ join-associative s b (mult (2 * k) b) s_fine b_fine (mult-fine (2 * k) b b_fine)
+            ∙ ap (λ k. join s (mult k b)) n_is in
+        let points : sum_from bits k (plus S P) (double P) ≡ sum_from (suc bits) n S P =
+          ap (λ r. sum_from bits k (cond (eqb r 1) (plus S P) S) (double P)) (sym odd) in
+        subst (λ Q. Is Q (join s (mult n b))) points (subst (Is _) spots next)
+    ]
+
+-- The definition's multiples are multiples.
+pub times-is : (n : ℕ) (P : Point) (b : Spot) → Fine b → Is P b → n < 2 ^ 256 → Is (times n P) (mult n b)
+times-is n P b fine is small =
+    subst (Is _) (join-zero (mult n b) (mult-fine n b fine))
+      (sum_from-is 256 n neutral P zero_spot b zero-fine fine neutral-is is small)
+
+-- ---- Bytes
+
+-- The bytes of a point say nothing of how it is written.
+unfoldable pub bytes_of : Spot → List ℕ
+bytes_of a = little_endian 32 (a.y + a.x % 2 * 2 ^ 255)
+
+pub mul-small : (a b : ℕ) → mul a b < p
+unfolding mul
+mul-small a b = mod-lt _ omega
+
+pub divided : (n z x : ℕ) → x < p → ¬ Zero z → Same n (x * z) → mul n (inverse z) ≡ x
+divided n z x small there is =
+    same_numbers _ _ (mul-small n (inverse z)) small
+      (is_mul n (inverse z)
+        ∙ cancel (n * inverse z) x z there
+            (ap (λ x. x % p) {y = n * (inverse z * z)} omega ∙ multiplied n n _ 1 refl (inverse-is z there)
+              ∙ ap (λ x. x % p) {y = n} omega ∙ is))
+
+pub encode-is : (P : Point) (a : Spot) → Fine a → Is P a → encode P ≡ bytes_of a
+unfolding encode bytes_of
+encode-is P a fine is =
+    ap₂ (λ x y. little_endian 32 (y + x % 2 * 2 ^ 255)) (divided P.X P.Z a.x fine.x_small is.there is.X_is)
+      (divided P.Y P.Z a.y fine.y_small is.there is.Y_is)

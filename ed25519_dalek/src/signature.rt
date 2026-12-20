@@ -1,0 +1,191 @@
+// Copyright 2026 The ed25519-dalek-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Signatures as bytes.
+
+use std::fmt;
+use std::hash::{Hash, Hasher};
+use std::marker::Model;
+
+use crate::bytes::same;
+use crate::error::{Reason, SignatureError};
+
+/// A signature. It may be any 64 bytes: only verifying looks at what they mean, and a contract sees just the bytes.
+#[derive(Clone, Copy)]
+pub struct Signature {
+    pub(crate) r: [u8; 32],
+    pub(crate) s: [u8; 32],
+}
+
+impl Model for Signature {
+    ghost Value = { List ℕ };
+    ghost Signature = { λ r s. r ++ s };
+}
+
+impl Signature {
+    /// How many bytes a signature has.
+    pub const BYTE_SIZE: usize = 64;
+
+    pub fn from_bytes(bytes: &[u8; 64]) -> Signature
+        ensures { result ≡ bytes.now }
+    {
+        let (r, s) = bytes.split_at(32);
+        Signature { r: *r.as_array().unwrap(), s: *s.as_array().unwrap() }
+    }
+
+    pub fn from_components(r: [u8; 32], s: [u8; 32]) -> Signature
+        ensures { result ≡ r ++ s }
+    {
+        Signature { r, s }
+    }
+
+    /// The signature of exactly 64 bytes.
+    pub fn from_slice(bytes: &[u8]) -> Result<Signature, SignatureError>
+        ensures {
+            elim result [
+              | Ok signature ↦ (length bytes.now ≡ 64) × (signature ≡ bytes.now)
+              | Err error ↦ (length bytes.now ≢ 64) × (error.field-0 ≡ types.Other)
+            ]
+        }
+    {
+        match bytes.as_array() {
+            Some(bytes) => Ok(Signature::from_bytes(bytes)),
+            None => Err(SignatureError(Reason::Other)),
+        }
+    }
+
+    /// The first half, a point.
+    pub fn r_bytes(&self) -> &[u8; 32]
+        ensures { result.now ≡ take 32 self.now }
+    {
+        &self.r
+    }
+
+    /// The second half, a number.
+    pub fn s_bytes(&self) -> &[u8; 32]
+        ensures { result.now ≡ drop 32 self.now }
+    {
+        &self.s
+    }
+
+    pub fn to_bytes(&self) -> [u8; 64]
+        ensures { result ≡ self.now }
+    {
+        let mut bytes = [0; 64];
+        let (r, s) = bytes.split_at_mut(32);
+        r.copy_from_slice(&self.r);
+        s.copy_from_slice(&self.s);
+        bytes
+    }
+
+    pub fn to_vec(&self) -> Vec<u8>
+        ensures { result ≡ self.now }
+    {
+        self.to_bytes().to_vec()
+    }
+}
+
+impl TryFrom<&[u8]> for Signature {
+    type Error = SignatureError;
+
+    ghost try_from_gives = {
+        λ bytes result. elim result [
+          | Ok signature ↦ (length bytes.now ≡ 64) × (signature ≡ bytes.now)
+          | Err error ↦ (length bytes.now ≢ 64) × (error.field-0 ≡ types.Other)
+        ]
+    };
+
+    fn try_from(bytes: &[u8]) -> Result<Signature, SignatureError> {
+        Signature::from_slice(bytes)
+    }
+}
+
+impl From<[u8; 64]> for Signature {
+    ghost from_gives = { λ bytes result. result ≡ bytes };
+
+    fn from(bytes: [u8; 64]) -> Signature {
+        Signature::from_bytes(&bytes)
+    }
+}
+
+impl From<&[u8; 64]> for Signature {
+    ghost from_gives = { λ bytes result. result ≡ bytes.now };
+
+    fn from(bytes: &[u8; 64]) -> Signature {
+        Signature::from_bytes(bytes)
+    }
+}
+
+impl From<Signature> for [u8; 64] {
+    ghost from_gives = { λ signature result. result ≡ signature };
+
+    fn from(signature: Signature) -> [u8; 64] {
+        signature.to_bytes()
+    }
+}
+
+impl From<&Signature> for [u8; 64] {
+    ghost from_gives = { λ signature result. result ≡ signature.now };
+
+    fn from(signature: &Signature) -> [u8; 64] {
+        signature.to_bytes()
+    }
+}
+
+impl PartialEq for Signature {
+    ghost eq = { specs.equal };
+
+    fn eq(&self, other: &Signature) -> bool {
+        same(&self.r, &other.r) && same(&self.s, &other.s)
+    }
+}
+
+impl Eq for Signature {}
+
+impl Hash for Signature {
+    ghost hash = { specs.hashes };
+
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        state.write(&self.to_bytes());
+    }
+}
+
+/// The bytes in hexadecimal.
+impl fmt::LowerHex for Signature {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for byte in self.to_bytes() {
+            write!(f, "{:02x}", byte)?;
+        }
+        Ok(())
+    }
+}
+
+impl fmt::UpperHex for Signature {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for byte in self.to_bytes() {
+            write!(f, "{:02X}", byte)?;
+        }
+        Ok(())
+    }
+}
+
+/// The same as `UpperHex`.
+impl fmt::Display for Signature {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::UpperHex::fmt(self, f)
+    }
+}
+
+impl fmt::Debug for Signature {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("ed25519::Signature { R: 0x")?;
+        for byte in self.r {
+            write!(f, "{:02x}", byte)?;
+        }
+        f.write_str(", s: 0x")?;
+        for byte in self.s {
+            write!(f, "{:02x}", byte)?;
+        }
+        f.write_str(" }")
+    }
+}

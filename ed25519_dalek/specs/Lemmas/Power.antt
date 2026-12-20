@@ -1,0 +1,78 @@
+-- Copyright 2026 The ed25519-dalek-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Powers modulo a number m, and how the proof checker computes them.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌/◌, ◌<◌, ◌^◌
+from native.Bool use eqb
+from native.Nat use mod-mod, mod-mul-mod, mul-mod, mul-mod-mod, pow-add, pow-suc, pow-zero
+from std.Bool use cond
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, ap₂, sym, ◌∙◌, ◌≡◌
+
+pub pow-mod : (m a n : ℕ) → (a % m) ^ n % m ≡ a ^ n % m
+pow-mod m a zero = ap (λ x. x % m) (pow-zero (a % m) ∙ sym (pow-zero a))
+pow-mod m a (suc n) =
+    ap (λ x. x % m) (pow-suc (a % m) n) ∙ mul-mod ((a % m) ^ n) (a % m) m
+      ∙ ap (λ x. x * (a % m % m) % m) (pow-mod m a n) ∙ ap (λ x. a ^ n % m * x % m) (mod-mod a m)
+      ∙ sym (mul-mod (a ^ n) a m) ∙ ap (λ x. x % m) (sym (pow-suc a n))
+
+pub pow-one : (n : ℕ) → 1 ^ n ≡ 1
+pow-one zero = pow-zero 1
+pow-one (suc n) = pow-suc 1 n ∙ ap (λ x. x * 1) (pow-one n)
+
+pub pow-pow : (a m n : ℕ) → (a ^ m) ^ n ≡ a ^ (m * n)
+pow-pow a m zero = pow-zero (a ^ m) ∙ sym (pow-zero a) ∙ ap (λ k. a ^ k) omega
+pow-pow a m (suc n) =
+    pow-suc (a ^ m) n ∙ ap (λ x. x * a ^ m) (pow-pow a m n) ∙ sym (pow-add a (m * n) m)
+      ∙ ap (λ k. a ^ k) omega
+
+pub mul-pow : (a b n : ℕ) → (a * b) ^ n ≡ a ^ n * b ^ n
+mul-pow a b zero = pow-zero (a * b) ∙ ap₂ ◌*◌ (sym (pow-zero a)) (sym (pow-zero b))
+mul-pow a b (suc n) =
+    pow-suc (a * b) n ∙ ap (λ x. x * (a * b)) (mul-pow a b n) ∙ omega only (ap₂ ◌*◌ (pow-suc a n) (pow-suc b n))
+
+-- c * a ^ n modulo m, by the bits of n.
+abbrev pub fast : (m bits n a c : ℕ) → ℕ
+fast m zero n a c = c
+fast m (suc bits) n a c = fast m bits (n / 2) (a * a % m) (cond (eqb (n % 2) 1) (c * a % m) c)
+
+square-pow : (m a k : ℕ) → (a * a % m) ^ k % m ≡ a ^ (2 * k) % m
+square-pow m a k =
+    let square : a * a ≡ a ^ 2 = omega only (pow-suc a 1, pow-suc a 0, pow-zero a) in
+    pow-mod m (a * a) k ∙ ap (λ x. x ^ k % m) square ∙ ap (λ x. x % m) (pow-pow a 2 k)
+
+-- A number, times a power of the square.
+fast-times : (m a c k : ℕ) → c * (a * a % m) ^ k % m ≡ c * a ^ (2 * k) % m
+fast-times m a c k =
+    sym (mul-mod-mod c ((a * a % m) ^ k) m) ∙ ap (λ x. c * x % m) (square-pow m a k) ∙ mul-mod-mod c (a ^ (2 * k)) m
+
+fast-step : (m n a c : ℕ) → cond (eqb (n % 2) 1) (c * a % m) c * (a * a % m) ^ (n / 2) % m ≡ c * a ^ n % m
+fast-step m n a c =
+    let way : (n % 2 ≡ 0) ⊎ (n % 2 ≡ 1) = omega in
+    elim way [
+      | inl even ↦
+        ap (λ r. cond (eqb r 1) (c * a % m) c * (a * a % m) ^ (n / 2) % m) even ∙ fast-times m a c (n / 2)
+          ∙ ap (λ k. c * a ^ k % m) (omega only even)
+      | inr odd ↦
+        let k = 2 * (n / 2) in
+        let next : c * a * a ^ k ≡ c * a ^ suc k = omega only (pow-suc a k) in
+        ap (λ r. cond (eqb r 1) (c * a % m) c * (a * a % m) ^ (n / 2) % m) odd
+          ∙ mod-mul-mod (c * a) ((a * a % m) ^ (n / 2)) m ∙ fast-times m a (c * a) (n / 2) ∙ ap (λ x. x % m) next
+          ∙ ap (λ k. c * a ^ k % m) (omega only odd)
+    ]
+
+pub fast-power : (m bits n a c : ℕ) → n < 2 ^ bits → fast m bits n a c % m ≡ c * a ^ n % m
+fast-power m zero n a c small =
+    let none : n ≡ 0 = omega only small in
+    let one : c ≡ c * a ^ 0 = omega only (pow-zero a) in
+    ap (λ x. x % m) one ∙ ap (λ k. c * a ^ k % m) (sym none)
+fast-power m (suc bits) n a c small =
+    fast-power m bits (n / 2) (a * a % m) (cond (eqb (n % 2) 1) (c * a % m) c) (omega only (small, pow-suc 2 bits))
+      ∙ fast-step m n a c
+
+-- The checker computes the left side of the premise.
+pub computed : (m bits n a r : ℕ) → n < 2 ^ bits → fast m bits n a 1 % m ≡ r → a ^ n % m ≡ r
+computed m bits n a r small is =
+    let one : a ^ n ≡ 1 * a ^ n = omega in
+    ap (λ x. x % m) one ∙ sym (fast-power m bits n a 1 small) ∙ is

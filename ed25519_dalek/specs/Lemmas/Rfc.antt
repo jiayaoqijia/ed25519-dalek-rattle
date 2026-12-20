@@ -1,0 +1,188 @@
+-- Copyright 2026 The ed25519-dalek-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What passes `verifies` also passes the RFC's own check, if the RFC's decoding takes the key.
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌^◌
+from Rattle.core.specs.Lemmas.Text.Pattern use text_eq-eq
+from Rattle.ed25519_dalek.specs use
+    Point, affine, base, decode, decompress, encode, equal, hashed, little_endian, mul, negative, of_little_endian,
+    order, p, plus, times, verifies, verifies_strictly
+from Rattle.ed25519_dalek.specs.Lemmas.Curve use Fine, Spot, join, join-associative, join-fine, opposite, opposite-fine
+from Rattle.ed25519_dalek.specs.Lemmas.Decoding use decompress-fine, decompress-is, number_again, whether
+from Rattle.ed25519_dalek.specs.Lemmas.Field use Same, multiplied
+from Rattle.ed25519_dalek.specs.Lemmas.Multiples use Is, affine-is, bytes_of, mult, mult-fine, plus-is, times-is
+from Rattle.ed25519_dalek.specs.Lemmas.Signing use base-fine, base-is, base_spot, equation-is, mult-join, taken_back
+from native.Bool use eqb, ltb
+from native.List use drop, take
+from native.Nat use mod-lt
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.List use List, ◌++◌
+from std.Logic use inl, inr
+from std.Option use Option, none, some
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- Whether two points are the same: `point_equal` of the RFC's section 6.
+unfoldable pub same_point : Point → Point → Bool
+same_point P Q = eqb (mul P.X Q.Z) (mul Q.X P.Z) && eqb (mul P.Y Q.Z) (mul Q.Y P.Z)
+
+-- Section 5.1.7: R and the key are decoded, and [8][S]B = [8]R + [8][k]A. The hash k is taken modulo the order, as in
+-- section 6.
+unfoldable pub rfc_verifies : (key message signature : List ℕ) → Bool
+rfc_verifies key message signature =
+    let R = take 32 signature in
+    let S = of_little_endian (drop 32 signature) in
+    let k = hashed (R ++ key ++ message) in
+    elim (decode key) [
+      | none ↦ false
+      | some A ↦ elim (decode R) [
+        | none ↦ false
+        | some Q ↦ ltb S order && same_point (times 8 (times S base)) (plus (times 8 Q) (times 8 (times k A)))
+      ]
+    ]
+
+is_same_point : (P Q : Point) (a : Spot) → Is P a → Is Q a → same_point P Q ≡ true
+unfolding same_point mul
+is_same_point P Q a one other =
+    let x : Same (P.X * Q.Z) (Q.X * P.Z) =
+      multiplied _ _ Q.Z Q.Z one.X_is refl ∙ ap (λ n. n % p) {y = a.x * Q.Z * P.Z} omega
+        ∙ sym (multiplied _ _ P.Z P.Z other.X_is refl) in
+    let y : Same (P.Y * Q.Z) (Q.Y * P.Z) =
+      multiplied _ _ Q.Z Q.Z one.Y_is refl ∙ ap (λ n. n % p) {y = a.y * Q.Z * P.Z} omega
+        ∙ sym (multiplied _ _ P.Z P.Z other.Y_is refl) in
+    grind only (x, y)
+
+-- What `decode` takes is what `decompress` gives.
+decode-decompress : (bytes : List ℕ) (P : Point) → decompress bytes ≡ some P → ¬ (decode bytes ≡ none)
+    → decode bytes ≡ some P
+unfolding decode
+decode-decompress bytes P is taken = grind only (is, taken)
+
+-- The bytes of a point are what the RFC takes: y is below p, and the sign of x = 0 is 0.
+taken_if : (bytes : List ℕ) (P : Point) (y sign : ℕ) → of_little_endian bytes % 2 ^ 255 ≡ y
+    → of_little_endian bytes / 2 ^ 255 ≡ sign → decompress bytes ≡ some P
+    → (ltb y p && (ltb 0 P.X || eqb sign 0)) ≡ true
+    → decode bytes ≡ some P
+unfolding decode
+taken_if bytes P y sign y_is sign_is found fits =
+    ap₂ (λ y sign.
+        elim (decompress bytes) [ none ↦ none | some P ↦ cond (ltb y p && (ltb 0 P.X || eqb sign 0)) (some P) none ])
+        y_is sign_is
+      ∙ ap (λ o. elim o [ none ↦ none | some P ↦ cond (ltb y p && (ltb 0 P.X || eqb sign 0)) (some P) none ]) found
+      ∙ ap (λ t. cond t (some P) none) fits
+
+decode-is : (a : Spot) → Fine a → decode (bytes_of a) ≡ some (affine a.x a.y)
+unfolding bytes_of
+decode-is a fine =
+    let n = a.y + a.x % 2 * 2 ^ 255 in
+    let again : of_little_endian (little_endian 32 n) ≡ n = number_again 32 n (omega only fine.y_small) in
+    let fits : (ltb a.y p && (ltb 0 a.x || eqb (a.x % 2) 0)) ≡ true = grind only fine.y_small in
+    taken_if (little_endian 32 n) (affine a.x a.y) a.y (a.x % 2)
+      (ap (λ n. n % 2 ^ 255) again ∙ omega only fine.y_small) (ap (λ n. n / 2 ^ 255) again ∙ omega only fine.y_small)
+      (decompress-is a fine) fits
+
+-- t + [k]a = [S]b, if t = [k](-a) + [S]b.
+moved : (k : ℕ) (a b : Spot) → Fine a → Fine b → join (join (mult k (opposite a)) b) (mult k a) ≡ b
+moved k a b fa fb =
+    join-associative (mult k (opposite a)) b (mult k a) (mult-fine k (opposite a) (opposite-fine a fa)) fb
+        (mult-fine k a fa)
+      ∙ taken_back k a b fa fb
+
+-- The RFC's equation, for a key and an R that are the points a and t.
+eight_times : (k s : ℕ) (a : Spot) → Fine a → k < 2 ^ 256 → s < 2 ^ 256
+    → let t = join (mult k (opposite a)) (mult s base_spot) in
+      same_point (times 8 (times s base)) (plus (times 8 (affine t.x t.y)) (times 8 (times k (affine a.x a.y)))) ≡ true
+eight_times k s a fa k_small s_small =
+    let o = opposite a in
+    let fo = opposite-fine a fa in
+    let sb = mult s base_spot in
+    let sb_fine = mult-fine s base_spot base-fine in
+    let ka = mult k a in
+    let ka_fine = mult-fine k a fa in
+    let t = join (mult k o) sb in
+    let ft = join-fine _ _ (mult-fine k o fo) sb_fine in
+    let left : Is (times 8 (times s base)) (mult 8 sb) =
+      times-is 8 (times s base) sb sb_fine (times-is s base base_spot base-fine base-is s_small) omega in
+    let sum = plus (times 8 (affine t.x t.y)) (times 8 (times k (affine a.x a.y))) in
+    let right : Is sum (join (mult 8 t) (mult 8 ka)) =
+      plus-is _ _ _ _ (mult-fine 8 t ft) (mult-fine 8 ka ka_fine) (times-is 8 (affine t.x t.y) t ft (affine-is t) omega)
+        (times-is 8 _ ka ka_fine (times-is k (affine a.x a.y) a fa (affine-is a) k_small) omega) in
+    let spots : join (mult 8 t) (mult 8 ka) ≡ mult 8 sb =
+      sym (mult-join 8 t ka ft ka_fine) ∙ ap (mult 8) (moved k a sb fa sb_fine) in
+    is_same_point _ _ (mult 8 sb) left (subst (Is _) spots right)
+
+-- What `verifies` says about its parts.
+record Passed (key message signature : List ℕ) : Type 0 where
+  A : Point
+  is : decompress key ≡ some A
+  low : of_little_endian (drop 32 signature) < order
+  same :
+    encode
+        (plus (times (hashed (take 32 signature ++ key ++ message)) (negative A))
+          (times (of_little_endian (drop 32 signature)) base))
+      ≡ take 32 signature
+
+its_parts : (key message signature : List ℕ) → verifies key message signature ≡ true → Passed key message signature
+unfolding verifies
+its_parts key message signature passed =
+    let R = take 32 signature in
+    let s = of_little_endian (drop 32 signature) in
+    let k = hashed (R ++ key ++ message) in
+    elim (whether (decompress key)) [
+      | inl is ↦ absurd (grind only (is, passed))
+      | inr (A, is) ↦
+        let e = encode (plus (times k (negative A)) (times s base)) in
+        let both : (ltb s order && equal e R) ≡ true =
+          ap (λ o. elim o [
+            | none ↦ false
+            | some A ↦ ltb s order && equal (encode (plus (times k (negative A)) (times s base))) R
+          ]) (sym is) ∙ passed in
+        let last : equal e R ≡ true = grind only both in
+        record { A = A; is = is; low = grind only both; same = (text_eq-eq e R).0 last }
+    ]
+
+-- `rfc_verifies`, with what decoding gave.
+abbrev judged : (k s : ℕ) (key R : Option Point) → Bool
+judged k s none R = false
+judged k s (some A) none = false
+judged k s (some A) (some Q) =
+    ltb s order && same_point (times 8 (times s base)) (plus (times 8 Q) (times 8 (times k A)))
+
+judged-is : (k s : ℕ) (key R : Option Point)
+    → elim key [
+      | none ↦ false
+      | some A ↦ elim R [
+        | none ↦ false
+        | some Q ↦ ltb s order && same_point (times 8 (times s base)) (plus (times 8 Q) (times 8 (times k A)))
+      ]
+    ] ≡ judged k s key R
+judged-is k s none R = refl
+judged-is k s (some A) none = refl
+judged-is k s (some A) (some Q) = refl
+
+pub verifies-rfc : (key message signature : List ℕ) → ¬ (decode key ≡ none) → verifies key message signature ≡ true
+    → rfc_verifies key message signature ≡ true
+unfolding rfc_verifies
+verifies-rfc key message signature taken passed =
+    let it = its_parts key message signature passed in
+    let R = take 32 signature in
+    let s = of_little_endian (drop 32 signature) in
+    let k = hashed (R ++ key ++ message) in
+    let (a, fa, A_is) = decompress-fine key it.A it.is in
+    let reduced : k < order = mod-lt _ omega in
+    let k_small : k < 2 ^ 256 = omega only reduced in
+    let s_small : s < 2 ^ 256 = omega only it.low in
+    let t = join (mult k (opposite a)) (mult s base_spot) in
+    let ft = join-fine _ _ (mult-fine k _ (opposite-fine a fa)) (mult-fine s base_spot base-fine) in
+    let key_is : decode key ≡ some (affine a.x a.y) = decode-decompress key it.A it.is taken ∙ ap some A_is in
+    let R_bytes : bytes_of t ≡ R =
+      sym (equation-is k s a fa k_small s_small)
+        ∙ ap (λ A. encode (plus (times k (negative A)) (times s base))) (sym A_is) ∙ it.same in
+    let R_is : decode R ≡ some (affine t.x t.y) = ap decode (sym R_bytes) ∙ decode-is t ft in
+    let low : ltb s order ≡ true = grind only it.low in
+    judged-is k s (decode key) (decode R) ∙ ap₂ (judged k s) key_is R_is
+      ∙ ap₂ ◌&&◌ low (eight_times k s a fa k_small s_small)
+
+pub strictly-verifies : (key message signature : List ℕ) → verifies_strictly key message signature ≡ true
+    → verifies key message signature ≡ true
+strictly-verifies key message signature passed = grind only passed

@@ -1,0 +1,36 @@
+-- Copyright 2026 The ed25519-dalek-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The laws of `==` and of hashing, which Rattle's library proves for lists of bytes.
+
+mod impl_proofs {𝓁} where
+
+use Rattle.core.specs.Lemmas.Traits.Cmp as laws
+use Rattle.core.specs.Lemmas.Traits.Hash as hash_laws
+use Rattle.core.specs.Lemmas.Traits.PartialCmp as partial_laws
+use Rattle.core.specs.Traits.Cmp as cmp
+from Rattle.ed25519_dalek.specs use equal, hashes
+
+pub signature-impl-PartialEq-for-Signature-laws : cmp.IsPartialEquivalence equal
+signature-impl-PartialEq-for-Signature-laws = partial_laws.of_ties laws.text_total
+
+pub signature-impl-Eq-for-Signature-laws : cmp.IsEquivalence equal
+signature-impl-Eq-for-Signature-laws = laws.ties laws.text_total
+
+pub signature-impl-Hash-for-Signature-respects_eq : hash_laws.Respects equal hashes
+signature-impl-Hash-for-Signature-respects_eq = λ x y e. hash_laws.by_value hashes (hash_laws.same_text x y e)
+
+pub verifying-impl-PartialEq-for-VerifyingKey-laws : cmp.IsPartialEquivalence equal
+verifying-impl-PartialEq-for-VerifyingKey-laws = partial_laws.of_ties laws.text_total
+
+pub verifying-impl-Eq-for-VerifyingKey-laws : cmp.IsEquivalence equal
+verifying-impl-Eq-for-VerifyingKey-laws = laws.ties laws.text_total
+
+pub verifying-impl-Hash-for-VerifyingKey-respects_eq : hash_laws.Respects equal hashes
+verifying-impl-Hash-for-VerifyingKey-respects_eq = λ x y e. hash_laws.by_value hashes (hash_laws.same_text x y e)
+
+pub signing-impl-PartialEq-for-SigningKey-laws : cmp.IsPartialEquivalence equal
+signing-impl-PartialEq-for-SigningKey-laws = partial_laws.of_ties laws.text_total
+
+pub signing-impl-Eq-for-SigningKey-laws : cmp.IsEquivalence equal
+signing-impl-Eq-for-SigningKey-laws = laws.ties laws.text_total

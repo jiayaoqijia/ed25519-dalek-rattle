@@ -1,0 +1,121 @@
+-- Copyright 2026 The ed25519-dalek-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Powers modulo p, and the products that make the two large ones.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Powers ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌
+from Rattle.ed25519_dalek.crate.needs use
+    field-inverse-returns-goal, field-power_250-returns-goal, field-power_for_root-returns-goal,
+    field-square_times-loop-i-preserved-goal, field-square_times-loop-i-init-goal
+from Rattle.ed25519_dalek.specs use inverse, mul, p, power
+from Rattle.ed25519_dalek.specs.Lemmas.Power use computed, pow-mod, pow-pow
+from native.Nat use mod-mul-mod, mul-mod, pow-add, pow-suc
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- The product of two powers of a.
+pub mul-power : (a m n : ℕ) → mul (power a m) (power a n) ≡ power a (m + n)
+unfolding mul power
+mul-power a m n = sym (mul-mod (a ^ m) (a ^ n) p) ∙ ap (λ x. x % p) (sym (pow-add a m n))
+
+pub power-power : (a m n : ℕ) → power (power a m) n ≡ power a (m * n)
+unfolding power
+power-power a m n = pow-mod p (a ^ m) n ∙ ap (λ x. x % p) (pow-pow a m n)
+
+-- The same, for numbers that are known to be powers of a.
+product : {a x y m n : ℕ} → x ≡ power a m → y ≡ power a n → mul x y ≡ power a (m + n)
+product {a} {x} {y} {m} {n} is_x is_y = ap (λ x. mul x y) is_x ∙ ap (mul (power a m)) is_y ∙ mul-power a m n
+
+raised : {a x m : ℕ} (n : ℕ) → x ≡ power a m → power x n ≡ power a (m * n)
+raised {a} {x} {m} n is_x = ap (λ x. power x n) is_x ∙ power-power a m n
+
+mul_self : (a : ℕ) → mul a a ≡ power a 2
+unfolding mul power
+mul_self a = ap (λ x. x % p) omega
+
+with_self : (a m : ℕ) → mul (power a m) a ≡ power a (m + 1)
+unfolding mul power
+with_self a m = mod-mul-mod (a ^ m) a p ∙ ap (λ x. x % p) (sym (pow-suc a m)) ∙ ap (λ k. a ^ k % p) omega
+
+-- The two powers that a square root begins with.
+pub cube : (a : ℕ) → mul (mul a a) a ≡ power a 3
+cube a = ap (λ x. mul x a) (mul_self a) ∙ with_self a 2
+
+pub seventh : (a : ℕ) → mul (mul (power a 3) (power a 3)) a ≡ power a 7
+seventh a = ap (λ x. mul x a) (mul-power a 3 3) ∙ with_self a 6
+
+pub field-square_times-loop-i-init {𝓁} : field-square_times-loop-i-init-goal {𝓁}
+field-square_times-loop-i-init known =
+    known.square-power.ensures.value ∙ ap (λ x. mul x x) known.sum.ensures.value ∙ mul_self known.args.a
+
+pub field-square_times-loop-i-preserved {𝓁} : field-square_times-loop-i-preserved-goal {𝓁}
+field-square_times-loop-i-preserved known =
+    let i = known.loop-i.i in
+    let next : (i + 1) % 2 ^ 32 ≡ i + 1 = omega in
+    let before = known.loop-i.invariant in
+    let double : 2 ^ i + 2 ^ i ≡ 2 ^ (i + 1) = omega only (pow-suc 2 i) in
+    known.square-power-2.ensures.value ∙ ap (λ x. mul x x) known.sum-2.ensures.value ∙ product before before
+      ∙ ap (power known.args.a) (double ∙ ap (λ n. 2 ^ n) (sym next))
+
+pub field-power_250-returns {𝓁} : field-power_250-returns-goal {𝓁}
+field-power_250-returns known =
+    let a = known.args.a in
+    let a2 : known.square-a2.result ≡ power a 2 =
+        known.square-a2.ensures.value ∙ ap (λ x. mul x x) known.sum.ensures.value ∙ mul_self a in
+    let a8 : known.square_times.result ≡ power a 8 = known.square_times.ensures.value ∙ raised 4 a2 in
+    let a9 : known.times-a9.result ≡ power a 9 =
+        known.times-a9.ensures.value ∙ ap (λ x. mul x a) a8 ∙ with_self a 8 in
+    let a11 : known.times-a11.result ≡ power a 11 = known.times-a11.ensures.value ∙ product a9 a2 in
+    let a22 : known.square.result ≡ power a 22 =
+        known.square.ensures.value ∙ ap (λ x. mul x x) known.sum-2.ensures.value ∙ product a11 a11 in
+    let b5 : known.times-b5.result ≡ power a (2 ^ 5 - 1) = known.times-b5.ensures.value ∙ product a22 a9 in
+    let c10 : known.square_times-2.result ≡ power a ((2 ^ 5 - 1) * 2 ^ 5) =
+        known.square_times-2.ensures.value ∙ raised (2 ^ 5) b5 in
+    let b10 : known.times-b10.result ≡ power a (2 ^ 10 - 1) =
+        known.times-b10.ensures.value ∙ product c10 b5 in
+    let c20 : known.square_times-3.result ≡ power a ((2 ^ 10 - 1) * 2 ^ 10) =
+        known.square_times-3.ensures.value ∙ raised (2 ^ 10) b10 in
+    let b20 : known.times-b20.result ≡ power a (2 ^ 20 - 1) =
+        known.times-b20.ensures.value ∙ product c20 b10 in
+    let c40 : known.square_times-4.result ≡ power a ((2 ^ 20 - 1) * 2 ^ 20) =
+        known.square_times-4.ensures.value ∙ raised (2 ^ 20) b20 in
+    let b40 : known.times-b40.result ≡ power a (2 ^ 40 - 1) =
+        known.times-b40.ensures.value ∙ product c40 b20 in
+    let c50 : known.square_times-5.result ≡ power a ((2 ^ 40 - 1) * 2 ^ 10) =
+        known.square_times-5.ensures.value ∙ raised (2 ^ 10) b40 in
+    let b50 : known.times-b50.result ≡ power a (2 ^ 50 - 1) =
+        known.times-b50.ensures.value ∙ product c50 b10 in
+    let c100 : known.square_times-6.result ≡ power a ((2 ^ 50 - 1) * 2 ^ 50) =
+        known.square_times-6.ensures.value ∙ raised (2 ^ 50) b50 in
+    let b100 : known.times-b100.result ≡ power a (2 ^ 100 - 1) =
+        known.times-b100.ensures.value ∙ product c100 b50 in
+    let c200 : known.square_times-7.result ≡ power a ((2 ^ 100 - 1) * 2 ^ 100) =
+        known.square_times-7.ensures.value ∙ raised (2 ^ 100) b100 in
+    let b200 : known.times-b200.result ≡ power a (2 ^ 200 - 1) =
+        known.times-b200.ensures.value ∙ product c200 b100 in
+    let c250 : known.square_times-8.result ≡ power a ((2 ^ 200 - 1) * 2 ^ 50) =
+        known.square_times-8.ensures.value ∙ raised (2 ^ 50) b200 in
+    let b250 : known.times-b250.result ≡ power a (2 ^ 250 - 1) =
+        known.times-b250.ensures.value ∙ product c250 b50 in
+    (b250 , a11)
+
+pub field-inverse-returns {𝓁} : field-inverse-returns-goal {𝓁}
+unfolding inverse
+field-inverse-returns known =
+    let chain = known.power_250-b250.ensures.value in
+    known.times.ensures.value ∙ product (known.square_times.ensures.value ∙ raised (2 ^ 5) chain.0) chain.1
+
+pub field-power_for_root-returns {𝓁} : field-power_for_root-returns-goal {𝓁}
+field-power_for_root-returns known =
+    let a = known.args.a in
+    let chain = known.power_250-b250.ensures.value in
+    known.times.ensures.value ∙ ap (λ x. mul x a) (known.square_times.ensures.value ∙ raised (2 ^ 2) chain.0)
+      ∙ with_self a ((2 ^ 250 - 1) * 2 ^ 2)
+
+-- The constant of `src/field.rt`, which the proof checker computes.
+pub root_of_minus_1 :
+    19681161376707505956807079304988542015446066515923890162744021073123829784752 ≡ power 2 ((p - 1) / 4)
+unfolding power
+root_of_minus_1 = sym (computed p 253 ((p - 1) / 4) 2 _ omega refl)

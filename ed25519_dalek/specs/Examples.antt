@@ -1,0 +1,274 @@
+-- Copyright 2026 The ed25519-dalek-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Checks of the definition itself: it gives the public keys and the signatures of tests 1 to 3 in section 7.1 of
+-- RFC 8032, and these signatures are valid. The proof checker computes the hashes and the points.
+--
+-- It can't compute x = X / Z, since the power in `inverse` is too large. So the coordinates stand here, and it checks
+-- that they belong to the point.
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌
+from Rattle.ed25519_dalek.specs use
+    Point, add, base, double, encode, hashed, little_endian, mul, p, plus, public_key, secret_number, secret_prefix,
+    sign, sub, sum_from, times, verifies
+from Rattle.ed25519_dalek.specs.Lemmas.Curve use Fine, spot
+from Rattle.ed25519_dalek.specs.Lemmas.Multiples use bytes_of, encode-is
+from Rattle.ed25519_dalek.specs.Lemmas.Signing use sign_is, signatures-verify
+from Rattle.sha512.specs.Fips use
+    big_sigma0, big_sigma1, ch, compress, digest, expand, iv512, k512, maj, padding, round, rounds, schedule,
+    small_sigma0, small_sigma1, sums, word_at
+use Rattle.sha512.specs.Fips as fips
+from native.Bool use eqb
+from native.List use replicate
+from std.Bool use Bool, not, true, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use ap, ap₂, refl, sym, ◌∙◌, ◌≡◌
+
+-- Whether P are four numbers of the point (x, y).
+shown : (P : Point) (x y : ℕ) → Bool
+shown P x y =
+    not (eqb (P.Z % p) 0) && eqb (P.X % p) (x * P.Z % p) && eqb (P.Y % p) (y * P.Z % p)
+      && eqb (P.T % p) (x * y * P.Z % p)
+
+encoded : (P : Point) (x y : ℕ) → Fine (spot x y) → shown P x y ≡ true → encode P ≡ bytes_of (spot x y)
+unfolding shown
+encoded P x y fine is =
+    encode-is P (spot x y) fine
+      (record { there = grind only is; X_is = grind only is; Y_is = grind only is; T_is = grind only is })
+
+-- ---- Test 1
+
+abbrev first_seed : List ℕ
+first_seed =
+    [ 0x9d, 0x61, 0xb1, 0x9d, 0xef, 0xfd, 0x5a, 0x60, 0xba, 0x84, 0x4a, 0xf4, 0x92, 0xec, 0x2c, 0xc4, 0x44, 0x49, 0xc5,
+      0x69, 0x7b, 0x32, 0x69, 0x19, 0x70, 0x3b, 0xac, 0x03, 0x1c, 0xae, 0x7f, 0x60 ]
+
+abbrev first_key : List ℕ
+first_key =
+    [ 0xd7, 0x5a, 0x98, 0x01, 0x82, 0xb1, 0x0a, 0xb7, 0xd5, 0x4b, 0xfe, 0xd3, 0xc9, 0x64, 0x07, 0x3a, 0x0e, 0xe1, 0x72,
+      0xf3, 0xda, 0xa6, 0x23, 0x25, 0xaf, 0x02, 0x1a, 0x68, 0xf7, 0x07, 0x51, 0x1a ]
+
+abbrev first_message : List ℕ
+first_message = []
+
+abbrev first_R : List ℕ
+first_R =
+    [ 0xe5, 0x56, 0x43, 0x00, 0xc3, 0x60, 0xac, 0x72, 0x90, 0x86, 0xe2, 0xcc, 0x80, 0x6e, 0x82, 0x8a, 0x84, 0x87, 0x7f,
+      0x1e, 0xb8, 0xe5, 0xd9, 0x74, 0xd8, 0x73, 0xe0, 0x65, 0x22, 0x49, 0x01, 0x55 ]
+
+first-secret :
+    36144925721603087658594284515452164870581325872720374094707712194495455132720
+      ≡ secret_number first_seed
+unfolding secret_number big_sigma0 big_sigma1 ch maj small_sigma0 small_sigma1 k512 padding
+  word_at iv512 expand schedule round rounds sums compress fips.hash fips.bytes_of digest replicate
+first-secret = refl
+
+pub first-public_key : public_key first_seed ≡ first_key
+unfolding public_key bytes_of shown times sum_from plus double mul add sub
+first-public_key =
+    ap (λ n. encode (times n base)) (sym first-secret)
+      ∙ encoded _ 38815646466658113194383306759739515082307681141926459231621296960732224964046
+          11903303657706407974989296177215005343713679411332034699907763981919547054807
+          (record { x_small = omega; y_small = omega; on = refl }) refl
+
+first-r :
+    2015312323900227545039973048451112962192803170366412514267238242679089760755
+      ≡ hashed (secret_prefix first_seed ++ first_message)
+unfolding secret_prefix big_sigma0 big_sigma1 ch maj small_sigma0 small_sigma1 k512 padding
+  word_at iv512 expand schedule round rounds sums compress fips.hash fips.bytes_of digest replicate
+first-r = refl
+
+first-point :
+    encode (times 2015312323900227545039973048451112962192803170366412514267238242679089760755 base) ≡ first_R
+unfolding bytes_of shown times sum_from plus double mul add sub
+first-point =
+    encoded _ 44370630452101398467924320556439323233869374150616132215183787387252341590058
+      38448863731492799660668882834560725606410712239157980760146247592118262650597
+      (record { x_small = omega; y_small = omega; on = refl }) refl
+
+first-k :
+    1958233733501237659471134851339390337284068724042047466985993338226439154310
+      ≡ hashed (first_R ++ first_key ++ first_message)
+unfolding big_sigma0 big_sigma1 ch maj small_sigma0 small_sigma1 k512 padding
+  word_at iv512 expand schedule round rounds sums compress fips.hash fips.bytes_of digest replicate
+first-k = refl
+
+abbrev first_signature : List ℕ
+first_signature =
+    [ 0xe5, 0x56, 0x43, 0x00, 0xc3, 0x60, 0xac, 0x72, 0x90, 0x86, 0xe2, 0xcc, 0x80, 0x6e, 0x82, 0x8a, 0x84, 0x87, 0x7f,
+      0x1e, 0xb8, 0xe5, 0xd9, 0x74, 0xd8, 0x73, 0xe0, 0x65, 0x22, 0x49, 0x01, 0x55, 0x5f, 0xb8, 0x82, 0x15, 0x90, 0xa3,
+      0x3b, 0xac, 0xc6, 0x1e, 0x39, 0x70, 0x1c, 0xf9, 0xb4, 0x6b, 0xd2, 0x5b, 0xf5, 0xf0, 0x59, 0x5b, 0xbe, 0x24, 0x65,
+      0x51, 0x41, 0x43, 0x8e, 0x7a, 0x10, 0x0b ]
+
+pub first-signature : sign first_seed first_message ≡ first_signature
+first-signature =
+    sign_is first_seed first_message _ _ _ first-r
+        (first-k
+          ∙ ap₂ (λ R key. hashed (R ++ key ++ first_message)) (sym first-point) (sym first-public_key))
+        first-secret
+      ∙ ap (λ R. R ++ little_endian 32
+            5004556735901913393272427758925840403246877222315506387332009764265656498271)
+          first-point
+
+pub first-verifies : verifies first_key first_message first_signature ≡ true
+first-verifies =
+    ap₂ (λ key signature. verifies key first_message signature) (sym first-public_key) (sym first-signature)
+      ∙ signatures-verify first_seed first_message
+
+-- ---- Test 2
+
+abbrev second_seed : List ℕ
+second_seed =
+    [ 0x4c, 0xcd, 0x08, 0x9b, 0x28, 0xff, 0x96, 0xda, 0x9d, 0xb6, 0xc3, 0x46, 0xec, 0x11, 0x4e, 0x0f, 0x5b, 0x8a, 0x31,
+      0x9f, 0x35, 0xab, 0xa6, 0x24, 0xda, 0x8c, 0xf6, 0xed, 0x4f, 0xb8, 0xa6, 0xfb ]
+
+abbrev second_key : List ℕ
+second_key =
+    [ 0x3d, 0x40, 0x17, 0xc3, 0xe8, 0x43, 0x89, 0x5a, 0x92, 0xb7, 0x0a, 0xa7, 0x4d, 0x1b, 0x7e, 0xbc, 0x9c, 0x98, 0x2c,
+      0xcf, 0x2e, 0xc4, 0x96, 0x8c, 0xc0, 0xcd, 0x55, 0xf1, 0x2a, 0xf4, 0x66, 0x0c ]
+
+abbrev second_message : List ℕ
+second_message = [ 0x72 ]
+
+abbrev second_R : List ℕ
+second_R =
+    [ 0x92, 0xa0, 0x09, 0xa9, 0xf0, 0xd4, 0xca, 0xb8, 0x72, 0x0e, 0x82, 0x0b, 0x5f, 0x64, 0x25, 0x40, 0xa2, 0xb2, 0x7b,
+      0x54, 0x16, 0x50, 0x3f, 0x8f, 0xb3, 0x76, 0x22, 0x23, 0xeb, 0xdb, 0x69, 0xda ]
+
+second-secret :
+    36719169098639693649133653787996834628439804378423932336643700061163197742440
+      ≡ secret_number second_seed
+unfolding secret_number big_sigma0 big_sigma1 ch maj small_sigma0 small_sigma1 k512 padding
+  word_at iv512 expand schedule round rounds sums compress fips.hash fips.bytes_of digest replicate
+second-secret = refl
+
+pub second-public_key : public_key second_seed ≡ second_key
+unfolding public_key bytes_of shown times sum_from plus double mul add sub
+second-public_key =
+    ap (λ n. encode (times n base)) (sym second-secret)
+      ∙ encoded _ 52774231920053734232574595727734981596546427020284349182563870143297718469550
+          5609657767448528674903586191599477543993232845525898641911799861560072421437
+          (record { x_small = omega; y_small = omega; on = refl }) refl
+
+second-r :
+    3708935390207795704151005957304313360809555365997121277205774546442005757839
+      ≡ hashed (secret_prefix second_seed ++ second_message)
+unfolding secret_prefix big_sigma0 big_sigma1 ch maj small_sigma0 small_sigma1 k512 padding
+  word_at iv512 expand schedule round rounds sums compress fips.hash fips.bytes_of digest replicate
+second-r = refl
+
+second-point :
+    encode (times 3708935390207795704151005957304313360809555365997121277205774546442005757839 base) ≡ second_R
+unfolding bytes_of shown times sum_from plus double mul add sub
+second-point =
+    encoded _ 9723755734215906320098229349078520107637843343703680356978966424352572363457
+      40895193136033226965014799556713247533209654337761990128738905002094921097362
+      (record { x_small = omega; y_small = omega; on = refl }) refl
+
+second-k :
+    1521055386790426224942618188468695662894702443171065680331295640303292610227
+      ≡ hashed (second_R ++ second_key ++ second_message)
+unfolding big_sigma0 big_sigma1 ch maj small_sigma0 small_sigma1 k512 padding
+  word_at iv512 expand schedule round rounds sums compress fips.hash fips.bytes_of digest replicate
+second-k = refl
+
+abbrev second_signature : List ℕ
+second_signature =
+    [ 0x92, 0xa0, 0x09, 0xa9, 0xf0, 0xd4, 0xca, 0xb8, 0x72, 0x0e, 0x82, 0x0b, 0x5f, 0x64, 0x25, 0x40, 0xa2, 0xb2, 0x7b,
+      0x54, 0x16, 0x50, 0x3f, 0x8f, 0xb3, 0x76, 0x22, 0x23, 0xeb, 0xdb, 0x69, 0xda, 0x08, 0x5a, 0xc1, 0xe4, 0x3e, 0x15,
+      0x99, 0x6e, 0x45, 0x8f, 0x36, 0x13, 0xd0, 0xf1, 0x1d, 0x8c, 0x38, 0x7b, 0x2e, 0xae, 0xb4, 0x30, 0x2a, 0xee, 0xb0,
+      0x0d, 0x29, 0x16, 0x12, 0xbb, 0x0c, 0x00 ]
+
+pub second-signature : sign second_seed second_message ≡ second_signature
+second-signature =
+    sign_is second_seed second_message _ _ _ second-r
+        (second-k
+          ∙ ap₂ (λ R key. hashed (R ++ key ++ second_message)) (sym second-point) (sym second-public_key))
+        second-secret
+      ∙ ap (λ R. R ++ little_endian 32
+            22493278956989295319831480986006851106061907369804654499116800046813764104)
+          second-point
+
+pub second-verifies : verifies second_key second_message second_signature ≡ true
+second-verifies =
+    ap₂ (λ key signature. verifies key second_message signature) (sym second-public_key) (sym second-signature)
+      ∙ signatures-verify second_seed second_message
+
+-- ---- Test 3
+
+abbrev third_seed : List ℕ
+third_seed =
+    [ 0xc5, 0xaa, 0x8d, 0xf4, 0x3f, 0x9f, 0x83, 0x7b, 0xed, 0xb7, 0x44, 0x2f, 0x31, 0xdc, 0xb7, 0xb1, 0x66, 0xd3, 0x85,
+      0x35, 0x07, 0x6f, 0x09, 0x4b, 0x85, 0xce, 0x3a, 0x2e, 0x0b, 0x44, 0x58, 0xf7 ]
+
+abbrev third_key : List ℕ
+third_key =
+    [ 0xfc, 0x51, 0xcd, 0x8e, 0x62, 0x18, 0xa1, 0xa3, 0x8d, 0xa4, 0x7e, 0xd0, 0x02, 0x30, 0xf0, 0x58, 0x08, 0x16, 0xed,
+      0x13, 0xba, 0x33, 0x03, 0xac, 0x5d, 0xeb, 0x91, 0x15, 0x48, 0x90, 0x80, 0x25 ]
+
+abbrev third_message : List ℕ
+third_message = [ 0xaf, 0x82 ]
+
+abbrev third_R : List ℕ
+third_R =
+    [ 0x62, 0x91, 0xd6, 0x57, 0xde, 0xec, 0x24, 0x02, 0x48, 0x27, 0xe6, 0x9c, 0x3a, 0xbe, 0x01, 0xa3, 0x0c, 0xe5, 0x48,
+      0xa2, 0x84, 0x74, 0x3a, 0x44, 0x5e, 0x36, 0x80, 0xd7, 0xdb, 0x5a, 0xc3, 0xac ]
+
+third-secret :
+    41911590414521875233341115108072091496810396974354451206977851026743843592848
+      ≡ secret_number third_seed
+unfolding secret_number big_sigma0 big_sigma1 ch maj small_sigma0 small_sigma1 k512 padding
+  word_at iv512 expand schedule round rounds sums compress fips.hash fips.bytes_of digest replicate
+third-secret = refl
+
+pub third-public_key : public_key third_seed ≡ third_key
+unfolding public_key bytes_of shown times sum_from plus double mul add sub
+third-public_key =
+    ap (λ n. encode (times n base)) (sym third-secret)
+      ∙ encoded _ 43933056957747458452560886832567536073542840507013052263144963060608791330050
+          16962727616734173323702303146057009569815335830970791807500022961899349823996
+          (record { x_small = omega; y_small = omega; on = refl }) refl
+
+third-r :
+    2414783804716301687617116505845113775572368206672786787676441278874593005183
+      ≡ hashed (secret_prefix third_seed ++ third_message)
+unfolding secret_prefix big_sigma0 big_sigma1 ch maj small_sigma0 small_sigma1 k512 padding
+  word_at iv512 expand schedule round rounds sums compress fips.hash fips.bytes_of digest replicate
+third-r = refl
+
+third-point :
+    encode (times 2414783804716301687617116505845113775572368206672786787676441278874593005183 base) ≡ third_R
+unfolding bytes_of shown times sum_from plus double mul add sub
+third-point =
+    encoded _ 26073464383897998325899031212762184271676052677226679463708862316754828477519
+      20246927599389923510374971105736264637524117420538179767629249587300902801762
+      (record { x_small = omega; y_small = omega; on = refl }) refl
+
+third-k :
+    2732795489398515564922163897559653808653406019785768499391102740988802731669
+      ≡ hashed (third_R ++ third_key ++ third_message)
+unfolding big_sigma0 big_sigma1 ch maj small_sigma0 small_sigma1 k512 padding
+  word_at iv512 expand schedule round rounds sums compress fips.hash fips.bytes_of digest replicate
+third-k = refl
+
+abbrev third_signature : List ℕ
+third_signature =
+    [ 0x62, 0x91, 0xd6, 0x57, 0xde, 0xec, 0x24, 0x02, 0x48, 0x27, 0xe6, 0x9c, 0x3a, 0xbe, 0x01, 0xa3, 0x0c, 0xe5, 0x48,
+      0xa2, 0x84, 0x74, 0x3a, 0x44, 0x5e, 0x36, 0x80, 0xd7, 0xdb, 0x5a, 0xc3, 0xac, 0x18, 0xff, 0x9b, 0x53, 0x8d, 0x16,
+      0xf2, 0x90, 0xae, 0x67, 0xf7, 0x60, 0x98, 0x4d, 0xc6, 0x59, 0x4a, 0x7c, 0x15, 0xe9, 0x71, 0x6e, 0xd2, 0x8d, 0xc0,
+      0x27, 0xbe, 0xce, 0xea, 0x1e, 0xc4, 0x0a ]
+
+pub third-signature : sign third_seed third_message ≡ third_signature
+third-signature =
+    sign_is third_seed third_message _ _ _ third-r
+        (third-k
+          ∙ ap₂ (λ R key. hashed (R ++ key ++ third_message)) (sym third-point) (sym third-public_key))
+        third-secret
+      ∙ ap (λ R. R ++ little_endian 32
+            4869643893319708471955165214975585939793846505679808910535986866633137979160)
+          third-point
+
+pub third-verifies : verifies third_key third_message third_signature ≡ true
+third-verifies =
+    ap₂ (λ key signature. verifies key third_message signature) (sym third-public_key) (sym third-signature)
+      ∙ signatures-verify third_seed third_message

@@ -1,0 +1,515 @@
+-- Copyright 2026 The ed25519-dalek-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Multiples of points by digits.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Multiples ⦃this_target : ThisTarget⦄ where
+
+from RattleGenerated.Prelude use ⊤
+from Prim.Native.Nat use bit_and, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound
+from Rattle.ed25519_dalek.crate.needs use
+    point-comb-limbs-2-requires-goal, point-comb-limbs-3-requires-goal, point-comb-limbs-requires-goal,
+    point-comb-returns-goal, point-multiple_of_base-loop-i-2-init-goal, point-multiple_of_base-loop-i-2-preserved-goal,
+    point-multiple_of_base-loop-i-init-goal, point-multiple_of_base-loop-i-preserved-goal,
+    point-multiple_of_base-returns-goal, point-multiples-returns-goal, point-pick-loop-j-init-goal,
+    point-pick-loop-j-preserved-goal, point-pick-returns-goal, point-pick_wide-returns-goal,
+    point-sum_of_multiples-loop-i-init-goal, point-sum_of_multiples-loop-i-preserved-goal,
+    point-sum_of_multiples-returns-goal, point-wide-limbs-2-requires-goal, point-wide-limbs-3-requires-goal,
+    point-wide-limbs-requires-goal, point-wide-returns-goal
+from Rattle.ed25519_dalek.crate.proofs.Table use comb_says, five, wide_says
+from Rattle.ed25519_dalek.specs use Point, add, affine, double, little_endian, mul, negative, neutral, p, plus, sub
+from Rattle.ed25519_dalek.specs.Lemmas.Curve use Fine, Spot, join, join-commutative, opposite
+from Rattle.ed25519_dalek.specs.Lemmas.Multiples use
+    Is, affine-is, double-is, mult, mult-fine, mult-one, negative-is, neutral-is, plus-is
+from Rattle.ed25519_dalek.specs.Lemmas.Signing use base-fine, base_spot
+from Rattle.ed25519_dalek.specs.Lemmas.Windows use
+    Holds, both, both_halves, byte_at, digit, digit-first, digit-second, eights, highs, holds-add, holds-nothing,
+    holds-paid, holds-same, holds-sixteen, lows, next_byte, ones, ones-next, only_second, wide_eights
+from Rattle.ed25519_dalek.specs.Limbs use Addend, addend, flat, short, sixteen, whole
+from RattleLanguage.Target use address_space
+from native.Bits use bit_and-two-pow-sub-one
+from native.Bool use eqb, ltb
+from native.List use get_elem?, get_elem?-eq-get_or, get_or, length
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use some
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Rows of the tables
+
+pub point-comb-limbs-requires {𝓁} : point-comb-limbs-requires-goal {𝓁}
+point-comb-limbs-requires known =
+    let says = comb_says {𝓁} known.args.i known.args.j known.element-value.is known.element-value-2.is in
+    (five known.element-value-2.value 0 says.small-0 known.element-value-3.is known.element-value-4.is
+      known.element-value-5.is known.element-value-6.is known.element-value-7.is).0
+
+pub point-comb-limbs-2-requires {𝓁} : point-comb-limbs-2-requires-goal {𝓁}
+point-comb-limbs-2-requires known =
+    let says = comb_says {𝓁} known.args.i known.args.j known.element-value.is known.element-value-2.is in
+    (five known.element-value-2.value 5 says.small-5 known.element-value-8.is known.element-value-9.is
+      known.element-value-10.is known.element-value-11.is known.element-value-12.is).0
+
+pub point-comb-limbs-3-requires {𝓁} : point-comb-limbs-3-requires-goal {𝓁}
+point-comb-limbs-3-requires known =
+    let says = comb_says {𝓁} known.args.i known.args.j known.element-value.is known.element-value-2.is in
+    (five known.element-value-2.value 10 says.small-10 known.element-value-13.is known.element-value-14.is
+      known.element-value-15.is known.element-value-16.is known.element-value-17.is).0
+
+pub point-comb-returns {𝓁} : point-comb-returns-goal {𝓁}
+unfolding flat
+point-comb-returns known =
+    let row = known.element-value-2.value in
+    let says = comb_says {𝓁} known.args.i known.args.j known.element-value.is known.element-value-2.is in
+    let minus = (five row 0 says.small-0 known.element-value-3.is known.element-value-4.is
+        known.element-value-5.is known.element-value-6.is known.element-value-7.is).1 in
+    let plus = (five row 5 says.small-5 known.element-value-8.is known.element-value-9.is
+        known.element-value-10.is known.element-value-11.is known.element-value-12.is).1 in
+    let t2d = (five row 10 says.small-10 known.element-value-13.is known.element-value-14.is
+        known.element-value-15.is known.element-value-16.is known.element-value-17.is).1 in
+    let is_minus = known.limbs.ensures.value ∙ ap (λ n. n % p) minus ∙ says.minus_is in
+    let is_plus = known.limbs-2.ensures.value ∙ ap (λ n. n % p) plus ∙ says.plus_is in
+    let is_t2d = known.limbs-3.ensures.value ∙ ap (λ n. n % p) t2d ∙ says.t2d_is in
+    grind_qf only (is_minus, is_plus, is_t2d)
+
+pub point-wide-limbs-requires {𝓁} : point-wide-limbs-requires-goal {𝓁}
+point-wide-limbs-requires known =
+    let says = wide_says {𝓁} known.args.j known.element-value.is in
+    (five known.element-value.value 0 says.small-0 known.element-value-2.is known.element-value-3.is
+      known.element-value-4.is known.element-value-5.is known.element-value-6.is).0
+
+pub point-wide-limbs-2-requires {𝓁} : point-wide-limbs-2-requires-goal {𝓁}
+point-wide-limbs-2-requires known =
+    let says = wide_says {𝓁} known.args.j known.element-value.is in
+    (five known.element-value.value 5 says.small-5 known.element-value-7.is known.element-value-8.is
+      known.element-value-9.is known.element-value-10.is known.element-value-11.is).0
+
+pub point-wide-limbs-3-requires {𝓁} : point-wide-limbs-3-requires-goal {𝓁}
+point-wide-limbs-3-requires known =
+    let says = wide_says {𝓁} known.args.j known.element-value.is in
+    (five known.element-value.value 10 says.small-10 known.element-value-12.is known.element-value-13.is
+      known.element-value-14.is known.element-value-15.is known.element-value-16.is).0
+
+pub point-wide-returns {𝓁} : point-wide-returns-goal {𝓁}
+unfolding flat
+point-wide-returns known =
+    let row = known.element-value.value in
+    let says = wide_says {𝓁} known.args.j known.element-value.is in
+    let minus = (five row 0 says.small-0 known.element-value-2.is known.element-value-3.is
+        known.element-value-4.is known.element-value-5.is known.element-value-6.is).1 in
+    let plus = (five row 5 says.small-5 known.element-value-7.is known.element-value-8.is
+        known.element-value-9.is known.element-value-10.is known.element-value-11.is).1 in
+    let t2d = (five row 10 says.small-10 known.element-value-12.is known.element-value-13.is
+        known.element-value-14.is known.element-value-15.is known.element-value-16.is).1 in
+    let is_minus = known.limbs.ensures.value ∙ ap (λ n. n % p) minus ∙ says.minus_is in
+    let is_plus = known.limbs-2.ensures.value ∙ ap (λ n. n % p) plus ∙ says.plus_is in
+    let is_t2d = known.limbs-3.ensures.value ∙ ap (λ n. n % p) t2d ∙ says.t2d_is in
+    grind_qf only (is_minus, is_plus, is_t2d)
+
+-- ---- Choosing a row
+
+-- The neutral point's numbers.
+none_yet : (n w : ℕ) (b : Spot) → n ≡ 0 → record { minus = 1; plus = 1; t2d = 0 } ≡ flat (mult (n * w) b)
+unfolding flat mult add sub mul
+none_yet n w b is = ap (λ k. flat (mult k b)) {x = 0} {y = n * w} (omega only (ap (λ n. n * w) is))
+
+-- The size that has been seen after j rows.
+seen : (j size : ℕ) → ℕ
+seen j size = cond (ltb j size) 0 size
+
+seen-next : (j size : ℕ) → ¬ (size ≡ j + 1) → seen (j + 1) size ≡ seen j size
+unfolding seen
+seen-next j size other = grind
+
+seen-here : (j size : ℕ) → size ≡ j + 1 → seen (j + 1) size ≡ j + 1
+unfolding seen
+seen-here j size here = grind
+
+seen-all : (j size : ℕ) → size ≤ j → seen j size ≡ size
+unfolding seen
+seen-all j size all = grind
+
+pub point-pick-loop-j-init {𝓁} : point-pick-loop-j-init-goal {𝓁}
+point-pick-loop-j-init known =
+    none_yet (cond (ltb 0 known.size.result) 0 known.size.result) (256 ^ known.args.i) base_spot grind
+
+pub point-pick-loop-j-preserved {𝓁} : point-pick-loop-j-preserved-goal {𝓁}
+unfolding seen
+point-pick-loop-j-preserved known =
+    let now = known.loop-j in
+    let j = now.j in
+    let size = known.size.result in
+    let w = 256 ^ known.args.i in
+    let next : j + 1 ≡ (j + 1) % address_space known.target =
+        omega only known.loop-j-test.is ∙ ap (λ n. (j + 1) % n) (sym known.wide_words.address_space) in
+    let way : (size ≡ j + 1) ⊎ ¬ (size ≡ j + 1) = omega in
+    let chosen : known.choose-found.result ≡ flat (mult (seen (j + 1) size * w) base_spot) =
+        elim way [
+          | inl here ↦
+              let bit : eqb known.is_equal.result 1 ≡ true = grind only (known.is_equal.ensures.value, here) in
+              known.choose-found.ensures.value ∙ ap (λ t. cond t known.comb.result now.found) bit
+                ∙ known.comb.ensures.value ∙ ap (λ n. flat (mult (n * w) base_spot)) (sym (seen-here j size here))
+          | inr other ↦
+              let bit : eqb known.is_equal.result 1 ≡ false = grind only (known.is_equal.ensures.value, other) in
+              known.choose-found.ensures.value ∙ ap (λ t. cond t known.comb.result now.found) bit
+                ∙ now.invariant ∙ ap (λ n. flat (mult (n * w) base_spot)) (sym (seen-next j size other))
+        ] in
+    chosen ∙ ap (λ j. flat (mult (seen j size * w) base_spot)) next
+
+pub point-pick-returns {𝓁} : point-pick-returns-goal {𝓁}
+unfolding digit seen
+point-pick-returns known =
+    let now = known.loop-j in
+    let x = known.args.x in
+    let w = 256 ^ known.args.i in
+    let size = known.size.result in
+    let low : bit_and x 7 ≡ x % 8 = bit_and-two-pow-sub-one 3 x in
+    let way : (x < 8) ⊎ ¬ (x < 8) = omega in
+    elim way [
+      | inl less ↦
+          let high : known.high.result ≡ 0 = omega only (known.high.is, less) in
+          let is_size : size ≡ 8 - x =
+              known.size.is ∙ ap₂ (λ h l. h * l + (1 - h) * (8 - l)) high (known.low.is ∙ low) ∙ omega only less in
+          let found : now.found ≡ flat (mult ((8 - x) * w) base_spot) =
+              now.invariant ∙ ap (λ n. flat (mult (n * w) base_spot))
+                (seen-all now.j size (omega only (known.loop-j-test.is, is_size)) ∙ is_size) in
+          let bit : eqb known.high.result 1 ≡ false = grind only high in
+          let below : ltb x 8 ≡ true = grind only less in
+          known.choose.ensures.value ∙ ap (λ t. cond t now.found known.turned.result) bit
+            ∙ known.turned.ensures.value _ found
+            ∙ ap (λ t. flat (cond t (opposite (mult ((8 - x) * w) base_spot)) (mult ((x - 8) * w) base_spot)))
+                (sym below)
+      | inr more ↦
+          let high : known.high.result ≡ 1 = omega only (known.high.is, more, known.requires.1) in
+          let is_size : size ≡ x - 8 =
+              known.size.is ∙ ap₂ (λ h l. h * l + (1 - h) * (8 - l)) high (known.low.is ∙ low)
+                ∙ omega only (more, known.requires.1) in
+          let found : now.found ≡ flat (mult ((x - 8) * w) base_spot) =
+              now.invariant ∙ ap (λ n. flat (mult (n * w) base_spot))
+                (seen-all now.j size (omega only (known.loop-j-test.is, is_size, known.requires.1)) ∙ is_size) in
+          let bit : eqb known.high.result 1 ≡ true = grind only high in
+          let below : ltb x 8 ≡ false = grind only more in
+          known.choose.ensures.value ∙ ap (λ t. cond t now.found known.turned.result) bit ∙ found
+            ∙ ap (λ t. flat (cond t (opposite (mult ((8 - x) * w) base_spot)) (mult ((x - 8) * w) base_spot)))
+                (sym below)
+    ]
+
+pub point-pick_wide-returns {𝓁} : point-pick_wide-returns-goal {𝓁}
+unfolding digit
+point-pick_wide-returns known =
+    let x = known.args.x in
+    let shown = λ (t : Bool).
+      flat (cond t (opposite (mult ((128 - x) * 1) base_spot)) (mult ((x - 128) * 1) base_spot)) in
+    elim known.if-x-lt128.branch [
+      | inl way ↦
+          let below : ltb x 128 ≡ true = grind only (known.x.is, way.if-x-lt128.is) in
+          let row : known.x.result ≡ x = known.x.is in
+          way.value-is
+            ∙ way.turned.ensures.value (mult ((128 - x) * 1) base_spot)
+                (way.wide.ensures.value ∙ ap (λ n. flat (mult n base_spot)) (omega only row))
+            ∙ ap shown (sym below)
+      | inr way ↦
+          let below : ltb x 128 ≡ false = grind only (known.x.is, way.if-x-lt128.is) in
+          let row : known.x.result ≡ x = known.x.is in
+          way.value-is ∙ way.wide-else-x-lt128.ensures.value ∙ ap (λ n. flat (mult n base_spot)) (omega only row)
+            ∙ ap shown (sym below)
+    ]
+
+-- ---- Sums of digits
+
+-- Element i of the bytes of n.
+its_byte : (i n v : ℕ) (bytes : List ℕ) → i < 32 → bytes ≡ little_endian 32 n → get_elem? bytes i ≡ some v
+    → v ≡ n / 256 ^ i % 256
+its_byte i n v bytes small is found =
+    let here : get_or bytes i 0 ≡ v = grind only (found, get_elem?-eq-get_or bytes 0 (at_bound bytes i found)) in
+    sym here ∙ ap (λ bytes. get_or bytes i 0) is ∙ byte_at 32 i n small
+
+-- A digit of the base point's multiple is added.
+with_base : {P : Point} {a : Spot} {c e k l : ℕ} (half x w : ℕ) (R : Point) → Fine a → Holds P a base_spot c e k l
+    → R ≡ plus P (affine (digit half x w base_spot).x (digit half x w base_spot).y)
+    → Holds R a base_spot c (e + half * w) k (l + x * w)
+with_base {P} {a} {c} {e} {k} {l} half x w R fa it is =
+    let t = digit half x w base_spot in
+    let more = holds-add (affine t.x t.y) t fa base-fine it (affine-is t)
+        (digit-second half x w a base_spot fa base-fine) in
+    subst (λ P. Holds P a base_spot c (e + half * w) k (l + x * w)) (sym is)
+      (holds-same more omega refl omega refl)
+
+distribute : (c m n : ℕ) → c * m + c * n ≡ c * (m + n)
+distribute c m n = omega
+
+grouped : (a b c : ℕ) → a + b + c ≡ a + (b + c)
+grouped a b c = omega
+
+further : (c m n : ℕ) → c + 8 * m + 8 * n ≡ c + 8 * (m + n)
+further c m n = omega
+
+the_next : (i : ℕ) → i < 32 → suc i ≡ (i + 1) % 2 ^ 64
+the_next i small = omega
+
+-- The next index, as the machine counts.
+next_index : (i size : ℕ) → i < 32 → size ≡ 2 ^ 64 → suc i ≡ (i + 1) % size
+next_index i size small is = the_next i small ∙ ap (λ n. (i + 1) % n) (sym is)
+
+pub point-multiple_of_base-loop-i-init {𝓁} : point-multiple_of_base-loop-i-init-goal {𝓁}
+point-multiple_of_base-loop-i-init known =
+    subst (λ P. Holds P base_spot base_spot 0 0 0 0) (sym known.neutral-sum.ensures.value)
+      (holds-nothing base_spot base_spot)
+
+pub point-multiple_of_base-loop-i-preserved {𝓁} : point-multiple_of_base-loop-i-preserved-goal {𝓁}
+point-multiple_of_base-loop-i-preserved known =
+    let i = known.loop-i.i in
+    let m = known.args.n + eights in
+    let w = 256 ^ i in
+    let v = known.element-digits.value in
+    let x = v / 16 in
+    let t = digit 8 x w base_spot in
+    let is_v : v ≡ m / w % 256 =
+      its_byte i m v known.store-digits.result known.loop-i-test.is
+        (known.store-digits.ensures.value ∙ ap (little_endian 32) known.add_to_each.ensures.value)
+        known.element-digits.is in
+    let one = with_base 8 x w known.extended-sum.result base-fine known.loop-i.invariant
+        (known.extended-sum.ensures.value ∙ known.add_flat.ensures.value t known.pick.ensures.value) in
+    subst (λ i. Holds known.extended-sum.result base_spot base_spot 0 (8 * ones i) 0 (highs i m))
+      (next_index i (address_space known.target) known.loop-i-test.is known.wide_words.address_space)
+      (holds-same one refl (distribute 8 (ones i) w) refl (ap (λ v. highs i m + v / 16 * w) is_v))
+
+nothing_more : (n : ℕ) → n ≡ n + 0
+nothing_more n = omega
+
+pub point-multiple_of_base-loop-i-2-init {𝓁} : point-multiple_of_base-loop-i-2-init-goal {𝓁}
+point-multiple_of_base-loop-i-2-init known =
+    let sum = known.loop-i.sum in
+    let m = known.args.n + eights in
+    let i = known.loop-i.i in
+    let end : i ≡ 32 = omega only (known.loop-i-test.is, known.loop-i.is-between) in
+    let is : known.extended-sum-2.result ≡ sixteen sum =
+      known.extended-sum-2.ensures.value ∙ known.sixteen.ensures.value sum known.short.ensures.value in
+    let h = 16 * highs 32 m in
+    subst (λ P. Holds P base_spot base_spot 0 (128 * ones 32 + 8 * ones 0) 0 (h + lows 0 m)) (sym is)
+      (holds-same (holds-sixteen base-fine base-fine known.loop-i.invariant) refl
+        (ap (λ i. 16 * (8 * ones i)) end) refl (ap (λ i. 16 * highs i m) end ∙ nothing_more h))
+
+pub point-multiple_of_base-loop-i-2-preserved {𝓁} : point-multiple_of_base-loop-i-2-preserved-goal {𝓁}
+point-multiple_of_base-loop-i-2-preserved known =
+    let i = known.loop-i-2.i in
+    let m = known.args.n + eights in
+    let w = 256 ^ i in
+    let v = known.element-digits.value in
+    let x = bit_and v 15 in
+    let t = digit 8 x w base_spot in
+    let h = 16 * highs 32 m in
+    let is_v : v ≡ m / w % 256 =
+      its_byte i m v known.store-digits.result known.loop-i-2-test.is
+        (known.store-digits.ensures.value ∙ ap (little_endian 32) known.add_to_each.ensures.value)
+        known.element-digits.is in
+    let is_x : x ≡ m / w % 256 % 16 = bit_and-two-pow-sub-one 4 v ∙ ap (λ v. v % 16) is_v in
+    let one = with_base 8 x w known.extended-sum-3.result base-fine known.loop-i-2.invariant
+        (known.extended-sum-3.ensures.value ∙ known.add_flat-2.ensures.value t known.pick-2.ensures.value) in
+    subst (λ i. Holds known.extended-sum-3.result base_spot base_spot 0 (128 * ones 32 + 8 * ones i) 0 (h + lows i m))
+      (next_index i (address_space known.target) known.loop-i-2-test.is known.wide_words.address_space)
+      (holds-same one refl (further (128 * ones 32) (ones i) w) refl
+        (grouped h (lows i m) (x * w) ∙ ap (λ x. h + (lows i m + x * w)) is_x))
+
+pub point-multiple_of_base-returns {𝓁} : point-multiple_of_base-returns-goal {𝓁}
+point-multiple_of_base-returns known =
+    let n = known.args.n in
+    let m = n + eights in
+    let i = known.loop-i-2.i in
+    let sum = known.loop-i-2.sum in
+    let end : i ≡ 32 = omega only (known.loop-i-2-test.is, known.loop-i-2.is-between) in
+    let all : 16 * highs 32 m + lows 32 m ≡ n + eights =
+      both_halves 32 m ∙ omega only known.requires in
+    let paid : Holds sum base_spot base_spot (0 + 0) (0 + eights) (0 + 0) (n + eights) =
+      holds-same known.loop-i-2.invariant refl (ap (λ i. 128 * ones 32 + 8 * ones i) end) refl
+        (ap (λ i. 16 * highs 32 m + lows i m) end ∙ all) in
+    let is : Is sum (both base_spot base_spot 0 n) = holds-paid 0 n base-fine base-fine paid in
+    subst (Is sum) (only_second n base_spot base_spot base-fine) is
+
+-- ---- The multiples of a point that is to be verified with
+
+twice : (P : Point) (a : Spot) → Fine a → Is P a → Is (double P) (mult 2 a)
+unfolding mult
+twice P a fa is =
+    subst (Is (double P)) (ap (join a) (sym (mult-one a fa))) (double-is P a fa is)
+
+one_more : (n : ℕ) (P Q R : Point) (a : Spot) → Fine a → Is P (mult n a) → Is Q a → R ≡ plus P Q → Is R (mult (suc n) a)
+unfolding mult
+one_more n P Q R a fa is_p is_q is_r =
+    subst (λ R. Is R (mult (suc n) a)) (sym is_r)
+      (subst (Is (plus P Q)) (join-commutative (mult n a) a)
+        (plus-is P Q (mult n a) a (mult-fine n a fa) fa is_p is_q))
+
+nothing_there : (m : ℕ) → m < 2 ^ 256 → 0 ≡ m / 256 ^ 32
+nothing_there m small = omega
+
+-- Every element of the table, from digit n on, is what its digit stands for.
+abbrev Rows : (a : Spot) (n : ℕ) → List Addend → Type 0
+Rows a n [] = ⊤
+Rows a n (q ∷ rest) = ((Q : Point) × (q ≡ addend Q) × Is Q (digit 8 n 1 a)) × Rows a (suc n) rest
+
+row_of : (a : Spot) (n x : ℕ) (table : List Addend) → Rows a n table → x < length table
+    → (Q : Point) × (get_elem? table x ≡ some (addend Q)) × Is Q (digit 8 (n + x) 1 a)
+row_of a n x [] rows small = absurd omega
+row_of a n zero (q ∷ rest) ((Q, is_q, is), more) small =
+    (Q, ap some is_q, subst (λ m. Is Q (digit 8 m 1 a)) omega is)
+row_of a n (suc x) (q ∷ rest) (here, more) small =
+    let (Q, found, is) = row_of a (suc n) x rest more omega in
+    (Q, found, subst (λ m. Is Q (digit 8 m 1 a)) omega is)
+
+row_of_table : (a : Spot) (x : ℕ) (table : List Addend) → Rows a 0 table → x < length table
+    → (Q : Point) × (get_elem? table x ≡ some (addend Q)) × Is Q (digit 8 x 1 a)
+row_of_table a x table rows small =
+    let (Q, found, is) = row_of a 0 x table rows small in
+    (Q, found, subst (λ n. Is Q (digit 8 n 1 a)) omega is)
+
+pub point-multiples-returns {𝓁} : point-multiples-returns-goal {𝓁}
+unfolding mult digit
+point-multiples-returns known a fa is x small =
+    let P = known.args.p in
+    let a1 = known.prepare-a1.result in
+    let first = known.prepare-a1.ensures.value in
+    let is_2 : Is known.extended-a2.result (mult 2 a) =
+      subst (λ Q. Is Q (mult 2 a))
+        (sym (known.extended-a2.ensures.value ∙ known.double.ensures.value P known.short.ensures.value))
+        (twice P a fa is) in
+    let is_3 = one_more 2 _ P known.extended-a3.result a fa is_2 is
+        (known.extended-a3.ensures.value ∙ known.add.ensures.value P first) in
+    let is_4 = one_more 3 _ P known.extended-a4.result a fa is_3 is
+        (known.extended-a4.ensures.value ∙ known.add-2.ensures.value P first) in
+    let is_5 = one_more 4 _ P known.extended-a5.result a fa is_4 is
+        (known.extended-a5.ensures.value ∙ known.add-3.ensures.value P first) in
+    let is_6 = one_more 5 _ P known.extended-a6.result a fa is_5 is
+        (known.extended-a6.ensures.value ∙ known.add-4.ensures.value P first) in
+    let is_7 = one_more 6 _ P known.extended-a7.result a fa is_6 is
+        (known.extended-a7.ensures.value ∙ known.add-5.ensures.value P first) in
+    let is_8 = one_more 7 _ P known.extended-a8.result a fa is_7 is
+        (known.extended-a8.ensures.value ∙ known.add-6.ensures.value P first) in
+    let is_1 : Is P (mult 1 a) = subst (Is P) (sym (mult-one a fa)) is in
+    let back = λ (n : ℕ) (Q : Point) (is : Is Q (mult n a)). negative-is Q (mult n a) is in
+    let table : List Addend =
+      [ known.turned.result, known.turned-2.result, known.turned-3.result, known.turned-4.result,
+        known.turned-5.result, known.turned-6.result, known.turned-7.result, known.turned-8.result,
+        known.prepare-8.result, a1, known.prepare.result, known.prepare-2.result, known.prepare-3.result,
+        known.prepare-4.result, known.prepare-5.result, known.prepare-6.result ] in
+    let rows : Rows a 0 table =
+      ( (negative known.extended-a8.result, known.turned.ensures.value _ known.prepare-7.ensures.value, back 8 _ is_8),
+        ( (negative known.extended-a7.result, known.turned-2.ensures.value _ known.prepare-6.ensures.value,
+            back 7 _ is_7),
+          ( (negative known.extended-a6.result, known.turned-3.ensures.value _ known.prepare-5.ensures.value,
+              back 6 _ is_6),
+            ( (negative known.extended-a5.result, known.turned-4.ensures.value _ known.prepare-4.ensures.value,
+                back 5 _ is_5),
+              ( (negative known.extended-a4.result, known.turned-5.ensures.value _ known.prepare-3.ensures.value,
+                  back 4 _ is_4),
+                ( (negative known.extended-a3.result, known.turned-6.ensures.value _ known.prepare-2.ensures.value,
+                    back 3 _ is_3),
+                  ( (negative known.extended-a2.result, known.turned-7.ensures.value _ known.prepare.ensures.value,
+                      back 2 _ is_2),
+                    ( (negative P, known.turned-8.ensures.value _ first, back 1 _ is_1),
+                      ( (neutral, known.prepare-8.ensures.value ∙ ap addend known.neutral.ensures.value, neutral-is),
+                        ( (P, first, is_1),
+                          ( (known.extended-a2.result, known.prepare.ensures.value, is_2),
+                            ( (known.extended-a3.result, known.prepare-2.ensures.value, is_3),
+                              ( (known.extended-a4.result, known.prepare-3.ensures.value, is_4),
+                                ( (known.extended-a5.result, known.prepare-4.ensures.value, is_5),
+                                  ( (known.extended-a6.result, known.prepare-5.ensures.value, is_6),
+                                    ((known.extended-a7.result, known.prepare-6.ensures.value, is_7), tt)
+                                  ))))))))))))))) in
+    row_of_table a x table rows small
+
+-- The element of the table that the code reads is the row of its digit.
+pub its_row : {a : Spot} {x : ℕ} {q : Addend} (table : List Addend)
+    → ((Q : Point) × (get_elem? table x ≡ some (addend Q)) × Is Q (digit 8 x 1 a)) → get_elem? table x ≡ some q
+    → (Q : Point) × (q ≡ addend Q) × Is Q (digit 8 x 1 a)
+its_row table (Q, there, is) found = (Q, grind only (there, found), is)
+
+-- One step: the sum so far is multiplied by 256, and three digits are added.
+step : {a : Spot} {P : Point} {o k s : ℕ} (U L N Q1 Q2 : Point) (x1 x2 y : ℕ) → Fine a
+    → Holds P a base_spot (136 * o) (128 * o) k s
+    → Is Q1 (digit 8 x1 1 a) → U ≡ plus (sixteen P) Q1
+    → Is Q2 (digit 8 x2 1 a) → L ≡ plus (sixteen U) Q2
+    → N ≡ plus L (affine (digit 128 y 1 base_spot).x (digit 128 y 1 base_spot).y)
+    → Holds N a base_spot (136 * (256 * o + 1)) (128 * (256 * o + 1)) (256 * k + (16 * x1 + x2)) (256 * s + y)
+step {a} {P} {o} {k} {s} U L N Q1 Q2 x1 x2 y fa it is_1 is_u is_2 is_l is_n =
+    let first = digit-first 8 x1 1 a base_spot fa base-fine in
+    let second = digit-first 8 x2 1 a base_spot fa base-fine in
+    let upper = holds-add Q1 (digit 8 x1 1 a) fa base-fine (holds-sixteen fa base-fine it) is_1 first in
+    let upper_too = subst (λ P. Holds P a base_spot (16 * (136 * o) + 8 * 1) (16 * (128 * o) + 0) (16 * k + x1 * 1)
+        (16 * s + 0)) (sym is_u) upper in
+    let lower = holds-add Q2 (digit 8 x2 1 a) fa base-fine (holds-sixteen fa base-fine upper_too) is_2 second in
+    let c = 16 * (16 * (136 * o) + 8 * 1) + 8 * 1 in
+    let e = 16 * (16 * (128 * o) + 0) + 0 in
+    let lower_too = subst (λ P. Holds P a base_spot c e (16 * (16 * k + x1 * 1) + x2 * 1) (16 * (16 * s + 0) + 0))
+        (sym is_l) lower in
+    holds-same (with_base 128 y 1 N fa lower_too is_n) omega omega omega omega
+
+pub point-sum_of_multiples-loop-i-init {𝓁} : point-sum_of_multiples-loop-i-init-goal {𝓁}
+point-sum_of_multiples-loop-i-init known a fa is =
+    (neutral, known.short-sum.ensures.value ∙ ap short known.neutral.ensures.value,
+      holds-same (holds-nothing a base_spot) refl refl
+        (nothing_there (known.args.k + eights) (omega only known.requires))
+        (nothing_there (known.args.s + wide_eights) (omega only known.requires)))
+
+pub point-sum_of_multiples-loop-i-preserved {𝓁} : point-sum_of_multiples-loop-i-preserved-goal {𝓁}
+point-sum_of_multiples-loop-i-preserved known a fa is =
+    let i = known.loop-i.i in
+    let j = known.j.result in
+    let mk = known.args.k + eights in
+    let ms = known.args.s + wide_eights in
+    let (P, is_short, it) = known.loop-i.invariant a fa is in
+    let small : j < 32 = omega only known.j.is in
+    let before : 32 - i ≡ suc j = omega only (known.j.is, known.loop-i-test.is) in
+    let after : j ≡ 32 - suc i = omega only (known.j.is, known.loop-i-test.is) in
+    let x = known.element-k.value in
+    let x1 = x / 16 in
+    let x2 = bit_and x 15 in
+    let y = known.element-s.value in
+    let is_x : x ≡ mk / 256 ^ j % 256 =
+      its_byte j mk x known.store-k.result small
+        (known.store-k.ensures.value ∙ ap (little_endian 32) known.add_to_each.ensures.value) known.element-k.is in
+    let is_y : y ≡ ms / 256 ^ j % 256 =
+      its_byte j ms y known.store-s.result small
+        (known.store-s.ensures.value ∙ ap (little_endian 32) known.add_to_each-2.ensures.value) known.element-s.is in
+    let is_x2 : x2 ≡ x % 16 = bit_and-two-pow-sub-one 4 x in
+    let rows = known.multiples-table.ensures.value a fa is in
+    let table = known.multiples-table.result in
+    let (Q1, is_q1, there_1) = its_row table (rows x1 (omega only known.ranges-k)) known.element-table.is in
+    let (Q2, is_q2, there_2) = its_row table (rows x2 (omega only is_x2)) known.element-table-2.is in
+    let U = whole known.add.result in
+    let L = known.extended-lower.result in
+    let N = whole known.add_flat.result in
+    let t = digit 128 y 1 base_spot in
+    let is_u : U ≡ plus (sixteen P) Q1 =
+      known.add.ensures.value Q1 is_q1
+        ∙ ap (λ R. plus R Q1) (known.extended.ensures.value ∙ known.sixteen.ensures.value P is_short) in
+    let is_l : L ≡ plus (sixteen U) Q2 =
+      known.extended-lower.ensures.value ∙ known.add-2.ensures.value Q2 is_q2
+        ∙ ap (λ R. plus R Q2)
+            (known.extended-2.ensures.value ∙ known.sixteen-2.ensures.value U known.short-upper.ensures.value) in
+    let is_n = known.add_flat.ensures.value t known.pick_wide.ensures.value in
+    let next = step U L N Q1 Q2 x1 x2 y fa it there_1 is_u there_2 is_l is_n in
+    let k_is : 256 * (mk / 256 ^ (32 - i)) + (16 * x1 + x2) ≡ mk / 256 ^ (32 - suc i) =
+      omega only (next_byte mk j, is_x, is_x2, ap (λ j. mk / 256 ^ j) before, ap (λ j. mk / 256 ^ j) after) in
+    let s_is : 256 * (ms / 256 ^ (32 - i)) + y ≡ ms / 256 ^ (32 - suc i) =
+      omega only (next_byte ms j, is_y, ap (λ j. ms / 256 ^ j) before, ap (λ j. ms / 256 ^ j) after) in
+    let done = holds-same next (ap (λ n. 136 * n) (ones-next i)) (ap (λ n. 128 * n) (ones-next i)) k_is s_is in
+    (N, known.short-sum-2.ensures.value,
+      subst (λ i. Holds N a base_spot (136 * ones i) (128 * ones i) (mk / 256 ^ (32 - i)) (ms / 256 ^ (32 - i)))
+        (next_index i (address_space known.target) known.loop-i-test.is known.wide_words.address_space) done)
+
+pub point-sum_of_multiples-returns {𝓁} : point-sum_of_multiples-returns-goal {𝓁}
+point-sum_of_multiples-returns known a fa is =
+    let i = known.loop-i.i in
+    let k = known.args.k in
+    let s = known.args.s in
+    let mk = k + eights in
+    let ms = s + wide_eights in
+    let (P, is_short, it) = known.loop-i.invariant a fa is in
+    let end : i ≡ 32 = omega only (known.loop-i-test.is, known.loop-i.is-between) in
+    let paid : Holds P a base_spot eights wide_eights (k + eights) (s + wide_eights) =
+      holds-same it (ap (λ i. 136 * ones i) end) (ap (λ i. 128 * ones i) end)
+        (ap (λ i. mk / 256 ^ (32 - i)) end ∙ omega) (ap (λ i. ms / 256 ^ (32 - i)) end ∙ omega) in
+    (P, is_short, holds-paid k s fa base-fine paid)

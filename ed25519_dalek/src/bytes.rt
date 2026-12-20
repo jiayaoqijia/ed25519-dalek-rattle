@@ -1,0 +1,59 @@
+// Copyright 2026 The ed25519-dalek-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Between bytes and words, the lowest first in both.
+
+use crate::scalar::Number;
+
+ghost { from Rattle.ed25519_dalek.specs use little_endian, of_little_endian };
+
+/// Eight bytes as a number.
+#[inline(always)]
+fn word(bytes: &[u8], at: usize) -> u64
+    requires { at + 8 ≤ length bytes.now }
+    ensures { result ≡ of_little_endian (take 8 (drop at bytes.now)) }
+{
+    u64::from_le_bytes(*bytes[at..at + 8].as_array().unwrap())
+}
+
+#[inline(always)]
+fn load_at(bytes: &[u8], at: usize) -> Number
+    requires { at + 32 ≤ length bytes.now }
+    ensures { result ≡ of_little_endian (take 32 (drop at bytes.now)) }
+{
+    Number { w0: word(bytes, at), w1: word(bytes, at + 8), w2: word(bytes, at + 16), w3: word(bytes, at + 24) }
+}
+
+pub(crate) fn load(bytes: &[u8; 32]) -> Number
+    ensures { result ≡ of_little_endian bytes.now }
+{
+    load_at(bytes, 0)
+}
+
+/// The lower and the upper half.
+pub(crate) fn load_wide(bytes: &[u8; 64]) -> (Number, Number)
+    ensures { result.0 + result.1 * 2 ^ 256 ≡ of_little_endian bytes.now }
+{
+    (load_at(bytes, 0), load_at(bytes, 32))
+}
+
+pub(crate) fn store(n: Number) -> [u8; 32]
+    ensures { result ≡ little_endian 32 n }
+{
+    let [a0, a1, a2, a3, a4, a5, a6, a7] = n.w0.to_le_bytes();
+    let [b0, b1, b2, b3, b4, b5, b6, b7] = n.w1.to_le_bytes();
+    let [c0, c1, c2, c3, c4, c5, c6, c7] = n.w2.to_le_bytes();
+    let [d0, d1, d2, d3, d4, d5, d6, d7] = n.w3.to_le_bytes();
+    [
+        a0, a1, a2, a3, a4, a5, a6, a7, b0, b1, b2, b3, b4, b5, b6, b7, c0, c1, c2, c3, c4, c5, c6, c7, d0, d1, d2, d3,
+        d4, d5, d6, d7,
+    ]
+}
+
+/// Whether these are the same bytes. It looks at all of them in any case.
+pub(crate) fn same(a: &[u8; 32], b: &[u8; 32]) -> bool
+    ensures { result ≡ specs.equal a.now b.now }
+{
+    let (a, b) = (load(a), load(b));
+    (a.w0 ^ b.w0) | (a.w1 ^ b.w1) | (a.w2 ^ b.w2) | (a.w3 ^ b.w3) == 0
+}

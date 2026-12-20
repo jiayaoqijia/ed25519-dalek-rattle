@@ -1,0 +1,60 @@
+// Copyright 2026 The ed25519-dalek-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Why bytes are no key or no signature, or why a signature is refused.
+
+use std::fmt;
+
+/// Why bytes are no key or no signature, or why a signature is refused. Like the Rust crate's, it shows no more than
+/// "signature error" by `Display`, and the reason by `Debug`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct SignatureError(pub(crate) Reason);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Reason {
+    /// These 32 bytes aren't a point.
+    PointDecompression,
+    /// The second half of the signature isn't below the order.
+    ScalarFormat,
+    /// A slice for a public key that doesn't have 32 bytes.
+    VerifyingKeyLength,
+    /// A slice for a secret key that doesn't have 32 bytes.
+    SecretKeyLength,
+    /// The signature isn't valid.
+    Verify,
+    /// The public key isn't the one of the secret key.
+    MismatchedKeypair,
+    /// Nothing more is known.
+    Other,
+}
+
+impl fmt::Display for Reason {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Reason::PointDecompression => f.write_str("Cannot decompress Edwards point"),
+            Reason::ScalarFormat => f.write_str("Cannot use scalar with high-bit set"),
+            Reason::VerifyingKeyLength => f.write_str("VerifyingKey must be 32 bytes in length"),
+            Reason::SecretKeyLength => f.write_str("SecretKey must be 32 bytes in length"),
+            Reason::Verify => f.write_str("Verification equation was not satisfied"),
+            Reason::MismatchedKeypair => f.write_str("Mismatched Keypair detected"),
+            Reason::Other => Ok(()),
+        }
+    }
+}
+
+impl fmt::Display for SignatureError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("signature error")
+    }
+}
+
+impl fmt::Debug for SignatureError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.0 {
+            Reason::Other => f.write_str("signature::Error { source: None }"),
+            reason => write!(f, "signature::Error {{ source: Some({}) }}", reason),
+        }
+    }
+}
+
+impl std::error::Error for SignatureError {}

@@ -1,0 +1,55 @@
+// Copyright 2026 The ed25519-dalek-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Signs a message, and checks the signature as somebody who only has the public key.
+
+#![targets("x86_64-linux")]
+
+use ed25519_dalek::{Signature, SigningKey, VerifyingKey};
+
+ghost { from Rattle.ed25519_dalek.specs use public_key, sign };
+
+/// The public key and the signature, after a look at them from the receiver's side. That look never panics: the bytes
+/// of the public key are always a key, and every signature that `sign` makes is valid.
+#[total]
+pub fn signed(secret: &[u8; 32], message: &[u8]) -> ([u8; 32], [u8; 64])
+    ensures { (result.0 ≡ public_key secret.now) × (result.1 ≡ sign secret.now message.now) }
+{
+    let key = SigningKey::from_bytes(secret);
+    let public = key.verifying_key().to_bytes();
+    let signature = key.sign(message).to_bytes();
+
+    let receiver = VerifyingKey::from_bytes(&public).unwrap();
+    receiver.verify(message, &Signature::from_bytes(&signature)).unwrap();
+    (public, signature)
+}
+
+/// Prints bytes as digits.
+#[unconfined]
+fn show(name: &str, bytes: &[u8]) {
+    print!("{}: ", name);
+    for byte in bytes {
+        print!("{:02x}", *byte);
+    }
+    println!();
+}
+
+#[unconfined]
+fn main() {
+    // Test 2 of RFC 8032, section 7.1. Everybody knows this secret key, so it is none.
+    let secret = [
+        0x4c, 0xcd, 0x08, 0x9b, 0x28, 0xff, 0x96, 0xda, 0x9d, 0xb6, 0xc3, 0x46, 0xec, 0x11, 0x4e, 0x0f, 0x5b, 0x8a,
+        0x31, 0x9f, 0x35, 0xab, 0xa6, 0x24, 0xda, 0x8c, 0xf6, 0xed, 0x4f, 0xb8, 0xa6, 0xfb,
+    ];
+    let message = [0x72];
+    let (public, signature) = signed(&secret, &message);
+    show("public key", &public);
+    show("signature", &signature);
+
+    // Another message doesn't go with this signature.
+    let key = VerifyingKey::from_bytes(&public).unwrap();
+    match key.verify(&[0x73], &Signature::from_bytes(&signature)) {
+        Ok(()) => println!("valid for another message"),
+        Err(error) => println!("for another message: {:?}", error),
+    }
+}

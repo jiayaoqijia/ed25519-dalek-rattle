@@ -1,0 +1,225 @@
+-- Copyright 2026 The ed25519-dalek-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Identities between polynomials modulo p. `by_ring` brings both sides into one normal form, and the proof checker
+-- compares those.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌^◌
+from Rattle.ed25519_dalek.specs use p
+from native.Bool use eqb, ltb
+from native.Nat use add-mod, mod-mul-mod, mul-mod, pow-add, pow-suc, pow-zero
+from std.Bool use cond
+from std.List use List, [], ◌∷◌
+from std.Path use ap, ap₂, refl, sym, ◌∙◌, ◌≡◌
+
+-- ---- Terms
+
+pub data Expr : Type 0 where
+  var lit : ℕ → Expr
+  sum product : Expr → Expr → Expr
+
+abbrev pub nth : List ℕ → ℕ → ℕ
+nth [] i = 0
+nth (x ∷ xs) zero = x
+nth (x ∷ xs) (suc i) = nth xs i
+
+abbrev pub run : List ℕ → Expr → ℕ
+run env (var i) = nth env i
+run env (lit n) = n
+run env (sum a b) = run env a + run env b
+run env (product a b) = run env a * run env b
+
+-- ---- Polynomials: terms with a number and an exponent for each variable, the greatest exponents last
+
+pub data Poly : Type 0 where
+  nil : Poly
+  term : ℕ → List ℕ → Poly → Poly
+
+abbrev monomial : List ℕ → List ℕ → ℕ
+monomial _ [] = 1
+monomial [] (e ∷ m) = 0 ^ e * monomial [] m
+monomial (x ∷ env) (e ∷ m) = x ^ e * monomial env m
+
+abbrev value : List ℕ → Poly → ℕ
+value env nil = 0
+value env (term c m q) = c * monomial env m + value env q
+
+-- A term whose number is 0 is left out.
+abbrev put : ℕ → List ℕ → Poly → Poly
+put zero m q = q
+put (suc c) m q = term (suc c) m q
+
+abbrev times_monomial : List ℕ → List ℕ → List ℕ
+times_monomial [] n = n
+times_monomial (a ∷ m) [] = a ∷ m
+times_monomial (a ∷ m) (b ∷ n) = (a + b) ∷ times_monomial m n
+
+pub data Order : Type 0 where
+  less same more : Order
+
+abbrev order : List ℕ → List ℕ → Order
+order [] [] = same
+order [] (_ ∷ _) = less
+order (_ ∷ _) [] = more
+order (a ∷ m) (b ∷ n) = cond (eqb a b) (order m n) (cond (ltb a b) less more)
+
+abbrev pick : Order → (one other both : Poly) → Poly
+pick less one other both = one
+pick more one other both = other
+pick same one other both = both
+
+-- The sum of two polynomials. `merge_with c m rest q` adds c times the monomial m, and `rest` for what comes after it.
+abbrev merge_with : ℕ → List ℕ → Poly → (Poly → Poly) → Poly → Poly
+merge_with c m after rest nil = term c m after
+merge_with c m after rest (term k n q) =
+    pick (order m n) (term c m (rest (term k n q))) (term k n (merge_with c m after rest q))
+      (put ((c + k) % p) m (rest q))
+
+abbrev merge : Poly → Poly → Poly
+merge nil = λ q. q
+merge (term c m q) = merge_with c m q (merge q)
+
+abbrev scale : ℕ → List ℕ → Poly → Poly
+scale c m nil = nil
+scale c m (term k n q) = put (c * k % p) (times_monomial m n) (scale c m q)
+
+abbrev multiply : Poly → Poly → Poly
+multiply nil q = nil
+multiply (term c m r) q = merge (scale c m q) (multiply r q)
+
+abbrev alone : ℕ → List ℕ
+alone zero = [ 1 ]
+alone (suc i) = 0 ∷ alone i
+
+abbrev normal : Expr → Poly
+normal (var i) = term 1 (alone i) nil
+normal (lit n) = put (n % p) [] nil
+normal (sum a b) = merge (normal a) (normal b)
+normal (product a b) = multiply (normal a) (normal b)
+
+-- ---- The normal form has the same value
+
+-- Numbers that are the same modulo p.
+abbrev pub Same : ℕ → ℕ → Type 0
+Same a b = a % p ≡ b % p
+
+pub added : (a b c d : ℕ) → Same a b → Same c d → Same (a + c) (b + d)
+added a b c d one other = add-mod a c p ∙ ap₂ (λ x y. (x + y) % p) one other ∙ sym (add-mod b d p)
+
+pub multiplied : (a b c d : ℕ) → Same a b → Same c d → Same (a * c) (b * d)
+multiplied a b c d one other = mul-mod a c p ∙ ap₂ (λ x y. x * y % p) one other ∙ sym (mul-mod b d p)
+
+pub reduced : (a b : ℕ) → Same (a % p * b) (a * b)
+reduced a b = mod-mul-mod a b p
+
+put-value : (env : List ℕ) (c : ℕ) (m : List ℕ) (q : Poly) → value env (put c m q) ≡ c * monomial env m + value env q
+put-value env zero m q = omega
+put-value env (suc c) m q = refl
+
+abbrev first : List ℕ → ℕ
+first [] = 0
+first (x ∷ _) = x
+
+times_monomial-value : (env m n : List ℕ)
+    → monomial env (times_monomial m n) ≡ monomial env m * monomial env n
+times_monomial-value env [] n = omega
+times_monomial-value env (a ∷ m) [] = omega
+times_monomial-value [] (a ∷ m) (b ∷ n) =
+    let more = ap₂ ◌*◌ (pow-add 0 a b) (times_monomial-value [] m n) in
+    omega only more
+times_monomial-value (x ∷ env) (a ∷ m) (b ∷ n) =
+    let more = ap₂ ◌*◌ (pow-add x a b) (times_monomial-value env m n) in
+    omega only more
+
+less-ne-same : ¬ (less ≡ same)
+less-ne-same = grind
+
+more-ne-same : ¬ (more ≡ same)
+more-ne-same = grind
+
+order-cons : (a b : ℕ) (m n : List ℕ) → (order m n ≡ same → m ≡ n)
+    → cond (eqb a b) (order m n) (cond (ltb a b) less more) ≡ same
+    → a ∷ m ≡ b ∷ n
+order-cons a b m n rest e =
+    let it : (a ≡ b) × (order m n ≡ same) = grind only (e, less-ne-same, more-ne-same) in
+    ap₂ ◌∷◌ it.0 (rest it.1)
+
+order-same : (m n : List ℕ) → order m n ≡ same → m ≡ n
+order-same [] [] _ = refl
+order-same [] (_ ∷ _) e = absurd (less-ne-same e)
+order-same (_ ∷ _) [] e = absurd (more-ne-same e)
+order-same (a ∷ m) (b ∷ n) e = order-cons a b m n (order-same m n) e
+
+-- What `merge_with` makes of two terms that come first.
+pick-value : (env : List ℕ) (c k : ℕ) (m n : List ℕ) (a b r s t : Poly)
+    → Same (value env r) (value env a + value env (term k n b))
+    → Same (value env s) (value env (term c m a) + value env b)
+    → Same (value env t) (value env a + value env b)
+    → (way : Order) → (way ≡ same → m ≡ n)
+    → Same (value env (pick way (term c m r) (term k n s) (put ((c + k) % p) m t)))
+        (value env (term c m a) + value env (term k n b))
+pick-value env c k m n a b r s t one other both less _ =
+    added (c * monomial env m) (c * monomial env m) _ _ refl one ∙ ap (λ x. x % p) omega
+pick-value env c k m n a b r s t one other both more _ =
+    added (k * monomial env n) (k * monomial env n) _ _ refl other ∙ ap (λ x. x % p) omega
+pick-value env c k m n a b r s t one other both same alike =
+    let M = monomial env m in
+    ap (λ x. x % p) (put-value env ((c + k) % p) m t) ∙ added _ _ _ _ (reduced (c + k) M) both
+      ∙ ap (λ x. x % p) (omega only (ap (λ n. k * monomial env n) (alike refl)))
+
+merge_with-value : (env : List ℕ) (c : ℕ) (m : List ℕ) (a : Poly) (rest : Poly → Poly)
+    → ((q : Poly) → Same (value env (rest q)) (value env a + value env q))
+    → (q : Poly) → Same (value env (merge_with c m a rest q)) (value env (term c m a) + value env q)
+merge_with-value env c m a rest fine nil = ap (λ x. x % p) omega
+merge_with-value env c m a rest fine (term k n q) =
+    pick-value env c k m n a q (rest (term k n q)) (merge_with c m a rest q) (rest q) (fine (term k n q))
+      (merge_with-value env c m a rest fine q) (fine q) (order m n) (order-same m n)
+
+merge-value : (env : List ℕ) (a b : Poly) → Same (value env (merge a b)) (value env a + value env b)
+merge-value env nil b = ap (λ x. x % p) {x = value env b} omega
+merge-value env (term c m a) b = merge_with-value env c m a (merge a) (merge-value env a) b
+
+scale-value : (env : List ℕ) (c : ℕ) (m : List ℕ) (q : Poly)
+    → Same (value env (scale c m q)) (c * monomial env m * value env q)
+scale-value env c m nil = ap (λ x. x % p) {x = 0} omega
+scale-value env c m (term k n q) =
+    let M = monomial env m in
+    let N = monomial env n in
+    ap (λ x. x % p) (put-value env (c * k % p) (times_monomial m n) (scale c m q))
+      ∙ added _ _ _ _ (reduced (c * k) _) (scale-value env c m q)
+      ∙ ap (λ x. x % p)
+          (omega only (ap (λ x. c * k * x) (times_monomial-value env m n)))
+
+multiply-value : (env : List ℕ) (a b : Poly) → Same (value env (multiply a b)) (value env a * value env b)
+multiply-value env nil b = ap (λ x. x % p) {x = 0} omega
+multiply-value env (term c m a) b =
+    merge-value env (scale c m b) (multiply a b)
+      ∙ added _ _ _ _ (scale-value env c m b) (multiply-value env a b) ∙ ap (λ x. x % p) omega
+
+alone-value : (env : List ℕ) (i : ℕ) → monomial env (alone i) ≡ nth env i
+alone-value [] zero = refl
+alone-value (x ∷ env) zero = omega only (pow-suc x 0, pow-zero x)
+alone-value [] (suc i) = omega only (alone-value [] i)
+alone-value (x ∷ env) (suc i) = omega only (pow-zero x) ∙ alone-value env i
+
+normal-value : (env : List ℕ) (e : Expr) → Same (value env (normal e)) (run env e)
+normal-value env (var i) = ap (λ x. x % p) (omega only (alone-value env i))
+normal-value env (lit n) = ap (λ x. x % p) (put-value env (n % p) [] nil ∙ omega) ∙ reduced n 1 ∙ ap (λ x. x % p) omega
+normal-value env (sum a b) =
+    merge-value env (normal a) (normal b) ∙ added _ _ _ _ (normal-value env a) (normal-value env b)
+normal-value env (product a b) =
+    multiply-value env (normal a) (normal b) ∙ multiplied _ _ _ _ (normal-value env a) (normal-value env b)
+
+-- ---- The solver
+
+pub record Both (s t : ℕ) : Type 0 where
+  pub env : List ℕ
+  pub left : Expr
+  pub right : Expr
+  pub is_left : run env left ≡ s
+  pub is_right : run env right ≡ t
+
+pub by_ring : {s t : ℕ} (q : Both s t) → normal q.left ≡ normal q.right → Same s t
+by_ring {s} {t} q alike =
+    ap (λ x. x % p) (sym q.is_left) ∙ sym (normal-value q.env q.left) ∙ ap (λ n. value q.env n % p) alike
+      ∙ normal-value q.env q.right ∙ ap (λ x. x % p) q.is_right

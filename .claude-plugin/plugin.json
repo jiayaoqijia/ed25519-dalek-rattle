@@ -1,0 +1,12 @@
+{
+  "name": "ed25519-dalek-rattle",
+  "version": "0.1.0",
+  "description": "Use ed25519-dalek-rattle, proved Ed25519 signatures for Rattle: keys, signing, verify and verify_strict, and proofs about which signatures are valid. For research only, and not for real keys.",
+  "author": {
+    "name": "jiayaoqijia",
+    "url": "https://github.com/jiayaoqijia"
+  },
+  "license": "GPL-3.0-only",
+  "homepage": "https://github.com/jiayaoqijia/ed25519-dalek-rattle",
+  "repository": "https://github.com/jiayaoqijia/ed25519-dalek-rattle"
+}

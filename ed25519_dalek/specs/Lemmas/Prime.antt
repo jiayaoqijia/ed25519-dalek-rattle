@@ -1,0 +1,452 @@
+-- Copyright 2026 The ed25519-dalek-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The number p = 2^255 - 19 is prime, in the form that the field needs: a^(p - 1) is 1 modulo p unless a is 0 there.
+--
+-- The proof is Lucas' and Pratt's. If g^(n - 1) is 1 modulo n, and g^((n - 1) / q) is not for each prime factor q of
+-- n - 1, then the powers of g are all numbers from 1 to n - 1. The factors are shown to be primes in the same way.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌
+from Rattle.ed25519_dalek.specs use p
+from Rattle.ed25519_dalek.specs.Lemmas.Power use computed, fast, fast-power, mul-pow, pow-mod, pow-one, pow-pow
+from native.Bool use eqb, ltb
+from native.Gcd use euclid, gcd, gcd-dvd_left, gcd-dvd_right
+from native.Nat use
+    le_of_dvd, mod-eq-zero_of_dvd, mod-eq_of_lt, mod-mul-mod, mul-div_cancel_left, mul-le-mul, mul-mod, mul-mod_right,
+    pow-add, pow-suc, pow-zero, zero-mod
+from std.Bool use Bool, cond, false, not, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, ap₂, refl, sym, ◌∙◌, ◌≡◌
+
+-- ---- As many places as numbers
+
+-- Takes the number a out of the numbers.
+without : (a x : ℕ) → ℕ
+without a x = cond (ltb x a) x (x - 1)
+
+without-small : (m a x : ℕ) → a < suc m → x < suc m → ¬ (x ≡ a) → without a x < m
+unfolding without
+without-small m a x = grind
+
+without-apart : (a x y : ℕ) → ¬ (x ≡ a) → ¬ (y ≡ a) → without a x ≡ without a y → x ≡ y
+unfolding without
+without-apart a x y = grind
+
+abbrev Within : (places numbers : ℕ) (f : ℕ → ℕ) → Type 0
+Within places numbers f = (k : ℕ) → k < places → f k < numbers
+
+abbrev Apart : (places : ℕ) (f : ℕ → ℕ) → Type 0
+Apart places f = (i k : ℕ) → i < k → k < places → ¬ (f i ≡ f k)
+
+too_many : (m : ℕ) (f : ℕ → ℕ) → Within (suc m) m f → Apart (suc m) f → ⊥
+too_many zero f within apart = omega (within 0 omega)
+too_many (suc m) f within apart =
+    let a = f (suc m) in
+    let other = λ (k : ℕ) (small : k < suc m). apart k (suc m) small omega in
+    too_many m (λ k. without a (f k))
+      (λ k small. without-small m a (f k) (within (suc m) omega) (within k omega) (other k small))
+      (λ i k less small same.
+        apart i k less omega (without-apart a (f i) (f k) (other i omega) (other k small) same))
+
+abbrev Found : (m : ℕ) (f : ℕ → ℕ) (a : ℕ) → Type 0
+Found m f a = (k : ℕ) × (k < m) × (f k ≡ a)
+
+abbrev Missing : (m : ℕ) (f : ℕ → ℕ) (a : ℕ) → Type 0
+Missing m f a = (k : ℕ) → k < m → ¬ (f k ≡ a)
+
+search : (m : ℕ) (f : ℕ → ℕ) (a : ℕ) → Found m f a ⊎ Missing m f a
+search zero f a = inr (λ k small. absurd omega)
+search (suc m) f a =
+    elim (search m f a) [
+      | inl (k, small, is) ↦ inl (k, omega, is)
+      | inr none ↦
+        let last : (f m ≡ a) ⊎ ¬ (f m ≡ a) = omega in
+        elim last [
+          | inl is ↦ inl (m, omega, is)
+          | inr not_it ↦
+            inr λ k small is.
+              let where_is : (k < m) ⊎ (k ≡ m) = omega in
+              elim where_is [ inl less ↦ none k less is | inr same ↦ not_it (ap f (sym same) ∙ is) ]
+        ]
+    ]
+
+-- If m places hold different numbers below m, then each of these numbers is there.
+all_there : (m : ℕ) (f : ℕ → ℕ) → Within m m f → Apart m f → (a : ℕ) → a < m
+    → Found m f a
+all_there zero f within apart a small = absurd omega
+all_there (suc m) f within apart a small =
+    elim (search (suc m) f a) [
+      | inl found ↦ found
+      | inr none ↦
+        absurd
+          (too_many m (λ k. without a (f k)) (λ k there. without-small m a (f k) small (within k there) (none k there))
+            (λ i k less there same.
+              apart i k less there (without-apart a (f i) (f k) (none i omega) (none k there) same)))
+    ]
+
+-- ---- Numbers that behave like primes
+
+-- What Fermat's theorem says of a prime n.
+unfoldable pub Good : ℕ → Type 0
+Good n = (a : ℕ) → ¬ (a % n ≡ 0) → a ^ (n - 1) % n ≡ 1
+
+-- n is above 1, and it divides no product unless it divides a factor.
+unfoldable pub Divides : ℕ → Type 0
+Divides n = (1 < n) × ((a b : ℕ) → a * b % n ≡ 0 → (a % n ≡ 0) ⊎ (b % n ≡ 0))
+
+pub good-divides : (n : ℕ) → 1 < n → Good n → Divides n
+unfolding Good Divides
+good-divides n big good = (big, decide)
+  where
+    decide : (a b : ℕ) → a * b % n ≡ 0 → (a % n ≡ 0) ⊎ (b % n ≡ 0)
+    decide a b product =
+        let one : (a % n ≡ 0) ⊎ ¬ (a % n ≡ 0) = omega in
+        let other : (b % n ≡ 0) ⊎ ¬ (b % n ≡ 0) = omega in
+        elim one [
+          | inl is ↦ inl is
+          | inr a_not ↦
+            elim other [
+              | inl is ↦ inr is
+              | inr b_not ↦
+                let N = n - 2 in
+                let is_one : (a * b) ^ (n - 1) % n ≡ 1 =
+                  ap (λ x. x % n) (mul-pow a b (n - 1)) ∙ mul-mod (a ^ (n - 1)) (b ^ (n - 1)) n
+                  ∙ ap₂ (λ x y. x * y % n) (good a a_not) (good b b_not) ∙ mod-eq_of_lt big in
+                let zero_power : 0 ^ suc N ≡ 0 = omega only (pow-suc 0 N) in
+                let is_zero : (a * b) ^ (n - 1) % n ≡ 0 =
+                  sym (pow-mod n (a * b) (n - 1)) ∙ ap (λ x. x ^ (n - 1) % n) product
+                  ∙ ap (λ k. 0 ^ k % n) {x = n - 1} {y = suc N} omega ∙ ap (λ x. x % n) zero_power ∙ zero-mod n in
+                absurd (omega only (sym is_one ∙ is_zero))
+            ]
+        ]
+
+-- ---- Lucas' test
+
+abbrev prod : List ℕ → ℕ
+prod [] = 1
+prod (q ∷ qs) = q * prod qs
+
+abbrev All : (ℕ → Type 0) → List ℕ → Type 0
+All Has [] = Unit
+All Has (q ∷ qs) = Has q × All Has qs
+
+above_one : (m d : ℕ) → 1 < m → ¬ (m * d ≡ 1)
+above_one m zero big is = omega
+above_one m (suc d) big is = omega only (mul-le-mul {n₁ = 2} {m₁ = 1} {n₂ = m} {m₂ = suc d} omega omega, is)
+
+cancel : (q x y : ℕ) → 0 < q → q * x ≡ q * y → x ≡ y
+cancel q x y positive same =
+    sym (mul-div_cancel_left x positive) ∙ ap (λ n. n / q) same ∙ mul-div_cancel_left y positive
+
+-- A number above 1 that divides a product of primes is divided by one of them.
+one_of : (Has : ℕ → Type 0) → ((q : ℕ) → Has q → Divides q) → (qs : List ℕ) → All Has qs → (m d : ℕ)
+    → m * d ≡ prod qs → 1 < m
+    → (q : ℕ) × Has q × (m % q ≡ 0)
+unfolding Divides
+one_of Has divides [] all m d is big = absurd (above_one m d big is)
+one_of Has divides (q ∷ qs) all m d is big =
+    let (above, decide) = divides q all.0 in
+    elim (decide m d (ap (λ x. x % q) is ∙ mul-mod_right q (prod qs))) [
+      | inl divided ↦ (q, all.0, divided)
+      | inr other ↦
+        let k = d / q in
+        let d_is : d ≡ q * k = omega in
+        let rest : m * k ≡ prod qs =
+          cancel q (m * k) (prod qs) omega (omega only (ap (λ x. m * x) d_is, is)) in
+        one_of Has divides qs all.1 m k rest big
+    ]
+
+-- The powers of g that are 1 are closed under Euclid's algorithm.
+common-power : (n g : ℕ) → 1 < n → (k a b : ℕ) → g ^ a % n ≡ 1 → g ^ b % n ≡ 1 → g ^ euclid k a b % n ≡ 1
+common-power n g big zero a b one other = one
+common-power n g big (suc k) a zero one other = one
+common-power n g big (suc k) a (suc b) one other =
+    common-power n g big k (suc b) (a % suc b) other (left_over a (suc b) one other)
+  where
+    left_over : (a b : ℕ) → g ^ a % n ≡ 1 → g ^ b % n ≡ 1 → g ^ (a % b) % n ≡ 1
+    left_over a b one other =
+        let parts : g ^ a ≡ (g ^ b) ^ (a / b) * g ^ (a % b) =
+          ap (λ k. g ^ k) omega ∙ pow-add g (b * (a / b)) (a % b)
+          ∙ ap (λ x. x * g ^ (a % b)) (sym (pow-pow g b (a / b))) in
+        let whole : (g ^ b) ^ (a / b) % n ≡ 1 =
+          sym (pow-mod n (g ^ b) (a / b)) ∙ ap (λ x. x ^ (a / b) % n) other ∙ ap (λ x. x % n) (pow-one (a / b))
+          ∙ mod-eq_of_lt big in
+        let same : g ^ (a % b) % n ≡ g ^ a % n =
+          ap (λ x. x % n) {y = 1 * g ^ (a % b)} omega ∙ ap (λ x. x * g ^ (a % b) % n) (sym whole)
+          ∙ mod-mul-mod ((g ^ b) ^ (a / b)) (g ^ (a % b)) n ∙ ap (λ x. x % n) (sym parts) in
+        same ∙ one
+
+-- What has to be known of each prime factor q of n - 1.
+abbrev Fits : (n g q : ℕ) → Type 0
+Fits n g q = Divides q × ¬ (g ^ ((n - 1) / q) % n ≡ 1)
+
+-- No smaller power of g is 1.
+no_sooner : (n g : ℕ) → 1 < n → (qs : List ℕ) → All (Fits n g) qs → prod qs ≡ n - 1 → g ^ (n - 1) % n ≡ 1
+    → (k : ℕ) → 0 < k → k < n - 1
+    → ¬ (g ^ k % n ≡ 1)
+unfolding gcd Divides
+no_sooner n g big qs all whole last k positive small is =
+    let N = n - 1 in
+    let e = gcd k N in
+    let e_one : g ^ e % n ≡ 1 = common-power n g big N k N is last in
+    let divides_k = le_of_dvd positive (gcd-dvd_left k N) in
+    let divides_N : N % e ≡ 0 = mod-eq-zero_of_dvd e (gcd-dvd_right k N) in
+    let m = N / e in
+    let parts : m * e ≡ N = omega only divides_N in
+    let some_of_it : 1 < m =
+      let way : (m ≡ 0) ⊎ ((m ≡ 1) ⊎ (1 < m)) = omega in
+      elim way [
+        | inl none ↦ absurd (omega only (sym (ap (λ m. m * e) none) ∙ parts, big))
+        | inr (inl one) ↦ absurd (omega only (sym (ap (λ m. m * e) one) ∙ parts, divides_k, small))
+        | inr (inr more) ↦ more
+      ] in
+    let (q, fits, divided) =
+      one_of (Fits n g) (λ q fits. fits.0) qs all m e (parts ∙ sym whole) some_of_it in
+    let r = m / q in
+    let is_m : m ≡ q * r = omega only divided in
+    let exponent : N / q ≡ e * r =
+      ap (λ x. x / q) (sym parts ∙ ap (λ m. m * e) is_m ∙ omega) ∙ mul-div_cancel_left (e * r) (omega fits.0.0) in
+    let one : g ^ (N / q) % n ≡ 1 =
+      ap (λ k. g ^ k % n) exponent ∙ ap (λ x. x % n) (sym (pow-pow g e r)) ∙ sym (pow-mod n (g ^ e) r)
+      ∙ ap (λ x. x ^ r % n) e_one ∙ ap (λ x. x % n) (pow-one r) ∙ mod-eq_of_lt big in
+    fits.1 one
+
+-- If the powers of g are 1 only where they have to be, then each number below n, but for 0, is one of them.
+generated : (n g : ℕ) → 1 < n → g ^ (n - 1) % n ≡ 1 → ((k : ℕ) → 0 < k → k < n - 1 → ¬ (g ^ k % n ≡ 1))
+    → Good n
+unfolding Good
+generated n g big last sooner a there =
+    let N = n - 1 in
+    let f = λ (k : ℕ). g ^ k % n - 1 in
+    let never : (k : ℕ) → k < N → ¬ (g ^ k % n ≡ 0) = λ k small none.
+      let split : g ^ N ≡ g ^ k * g ^ (N - k) = ap (λ x. g ^ x) omega ∙ pow-add g k (N - k) in
+      absurd
+        (omega only
+          (sym last ∙ ap (λ x. x % n) split ∙ mul-mod (g ^ k) (g ^ (N - k)) n
+            ∙ ap (λ x. x * (g ^ (N - k) % n) % n) none ∙ ap (λ x. x % n) {y = 0} omega ∙ zero-mod n)) in
+    let within : Within N N f = λ k small. omega only (never k small, big) in
+    let apart : Apart N f = λ i k less small same.
+      let alike : g ^ i % n ≡ g ^ k % n = omega only (never i omega, never k small, same) in
+      let up : g ^ (i + (N - i)) % n ≡ g ^ (k + (N - i)) % n =
+        ap (λ x. x % n) (pow-add g i (N - i)) ∙ sym (mod-mul-mod (g ^ i) (g ^ (N - i)) n)
+        ∙ ap (λ x. x * g ^ (N - i) % n) alike ∙ mod-mul-mod (g ^ k) (g ^ (N - i)) n
+        ∙ ap (λ x. x % n) (sym (pow-add g k (N - i))) in
+      let round : g ^ (k + (N - i)) % n ≡ g ^ (k - i) % n =
+        ap (λ x. g ^ x % n) {y = N + (k - i)} omega ∙ ap (λ x. x % n) (pow-add g N (k - i))
+        ∙ sym (mod-mul-mod (g ^ N) (g ^ (k - i)) n) ∙ ap (λ x. x * g ^ (k - i) % n) last
+        ∙ ap (λ x. x % n) {y = g ^ (k - i)} omega in
+      sooner (k - i) omega omega (sym round ∙ sym up ∙ ap (λ x. g ^ x % n) {y = N} omega ∙ last) in
+    let (k, small, is) = all_there N f within apart (a % n - 1) (omega only (there, big)) in
+    let it : g ^ k % n ≡ a % n = omega only (never k small, there, is) in
+    sym (pow-mod n a N) ∙ ap (λ x. x ^ N % n) (sym it) ∙ pow-mod n (g ^ k) N
+      ∙ ap (λ x. x % n) (pow-pow g k N ∙ ap (λ x. g ^ x) {y = N * k} omega ∙ sym (pow-pow g N k))
+      ∙ sym (pow-mod n (g ^ N) k) ∙ ap (λ x. x ^ k % n) last ∙ ap (λ x. x % n) (pow-one k) ∙ mod-eq_of_lt big
+
+-- What the checker has to compute for one prime.
+abbrev tests : (bits n g : ℕ) → List ℕ → Bool
+tests bits n g [] = true
+tests bits n g (q ∷ qs) = not (eqb (fast n bits ((n - 1) / q) g 1 % n) 1) && tests bits n g qs
+
+abbrev passes : (bits n g : ℕ) → List ℕ → Bool
+passes bits n g qs =
+    ltb 1 n && ltb (n - 1) (2 ^ bits) && eqb (prod qs) (n - 1) && eqb (fast n bits (n - 1) g 1 % n) 1
+      && tests bits n g qs
+
+fits : (bits n g : ℕ) → n - 1 < 2 ^ bits → 1 < n → (qs : List ℕ) → All Divides qs → tests bits n g qs ≡ true
+    → All (Fits n g) qs
+fits bits n g small big [] all passed = tt
+fits bits n g small big (q ∷ qs) all passed =
+    let (one, others) : (eqb (fast n bits ((n - 1) / q) g 1 % n) 1 ≡ false) × (tests bits n g qs ≡ true) =
+      grind only passed in
+    let not_one : ¬ (g ^ ((n - 1) / q) % n ≡ 1) = λ is.
+      let k = (n - 1) / q in
+      let same : fast n bits k g 1 % n ≡ 1 =
+        fast-power n bits k g 1 (omega small) ∙ ap (λ x. x % n) {y = g ^ k} omega ∙ is in
+      absurd (grind only (one, same)) in
+      ((all.0, not_one), fits bits n g small big qs all.1 others)
+
+lucas : (bits n g : ℕ) (qs : List ℕ) → All Divides qs → passes bits n g qs ≡ true → Good n
+lucas bits n g qs all passed =
+    let it : (1 < n) × (n - 1 < 2 ^ bits) × (prod qs ≡ n - 1) × (fast n bits (n - 1) g 1 % n ≡ 1)
+        × (tests bits n g qs ≡ true) =
+      grind only passed in
+    let last = computed n bits (n - 1) g 1 it.1 it.3 in
+    generated n g it.0 last (no_sooner n g it.0 qs (fits bits n g it.1 it.0 qs all it.4) it.2 last)
+
+prime : (bits n g : ℕ) (qs : List ℕ) → All Divides qs → passes bits n g qs ≡ true → Divides n
+prime bits n g qs all passed =
+    good-divides n (grind only passed) (lucas bits n g qs all passed)
+
+-- ---- The primes below p - 1, each with a generator and the factors of the number before it
+
+two : Divides 2
+unfolding Good
+two = good-divides 2 omega λ a odd. ap (λ x. x % 2) (pow-suc a 0 ∙ ap (λ x. x * a) (pow-zero a)) ∙ omega
+
+p3 : Divides 3
+p3 = prime 2 3 2 [ 2 ] (two, tt) refl
+
+p5 : Divides 5
+p5 = prime 3 5 2 [ 2, 2 ] (two, (two, tt)) refl
+
+p11 : Divides 11
+p11 = prime 4 11 2 [ 2, 5 ] (two, (p5, tt)) refl
+
+p353 : Divides 353
+p353 = prime 9 353 3 [ 2, 2, 2, 2, 2, 11 ] (two, (two, (two, (two, (two, (p11, tt)))))) refl
+
+p13 : Divides 13
+p13 = prime 4 13 2 [ 2, 2, 3 ] (two, (two, (p3, tt))) refl
+
+p97 : Divides 97
+p97 = prime 7 97 5 [ 2, 2, 2, 2, 2, 3 ] (two, (two, (two, (two, (two, (p3, tt)))))) refl
+
+p19 : Divides 19
+p19 = prime 5 19 2 [ 2, 3, 3 ] (two, (p3, (p3, tt))) refl
+
+p419 : Divides 419
+p419 = prime 9 419 2 [ 2, 11, 19 ] (two, (p11, (p19, tt))) refl
+
+p7 : Divides 7
+p7 = prime 3 7 3 [ 2, 3 ] (two, (p3, tt)) refl
+
+p569003 : Divides 569003
+p569003 = prime 20 569003 2 [ 2, 7, 97, 419 ] (two, (p7, (p97, (p419, tt)))) refl
+
+p29 : Divides 29
+p29 = prime 5 29 2 [ 2, 2, 7 ] (two, (two, (p7, tt))) refl
+
+p2437 : Divides 2437
+p2437 = prime 12 2437 2 [ 2, 2, 3, 7, 29 ] (two, (two, (p3, (p7, (p29, tt))))) refl
+
+p_32_bits : Divides 2773320623
+p_32_bits = prime 32 2773320623 5 [ 2, 2437, 569003 ] (two, (p2437, (p569003, tt))) refl
+
+p_37_bits : Divides 72106336199
+p_37_bits = prime 37 72106336199 7 [ 2, 13, 2773320623 ] (two, (p13, (p_32_bits, tt))) refl
+
+p23 : Divides 23
+p23 = prime 5 23 5 [ 2, 11 ] (two, (p11, tt)) refl
+
+p47 : Divides 47
+p47 = prime 6 47 5 [ 2, 23 ] (two, (p23, tt)) refl
+
+p17 : Divides 17
+p17 = prime 5 17 3 [ 2, 2, 2, 2 ] (two, (two, (two, (two, tt)))) refl
+
+p103 : Divides 103
+p103 = prime 7 103 5 [ 2, 3, 17 ] (two, (p3, (p17, tt))) refl
+
+p991 : Divides 991
+p991 = prime 10 991 6 [ 2, 3, 3, 5, 11 ] (two, (p3, (p3, (p5, (p11, tt))))) refl
+
+p8574133 : Divides 8574133
+p8574133 = prime 24 8574133 2 [ 2, 2, 3, 7, 103, 991 ] (two, (two, (p3, (p7, (p103, (p991, tt)))))) refl
+
+p127 : Divides 127
+p127 = prime 7 127 3 [ 2, 3, 3, 7 ] (two, (p3, (p3, (p7, tt)))) refl
+
+p_51_bits : Divides 1919519569386763
+p_51_bits = prime 51 1919519569386763 2
+     [ 2, 3, 7, 19, 47, 47, 127, 8574133 ]
+      (two, (p3, (p7, (p19, (p47, (p47, (p127, (p8574133, tt)))))))) refl
+
+p41 : Divides 41
+p41 = prime 6 41 6 [ 2, 2, 2, 5 ] (two, (two, (two, (p5, tt)))) refl
+
+p83 : Divides 83
+p83 = prime 7 83 2 [ 2, 41 ] (two, (p41, tt)) refl
+
+p9463 : Divides 9463
+p9463 = prime 14 9463 3 [ 2, 3, 19, 83 ] (two, (p3, (p19, (p83, tt)))) refl
+
+p37853 : Divides 37853
+p37853 = prime 16 37853 2 [ 2, 2, 9463 ] (two, (two, (p9463, tt))) refl
+
+p75707 : Divides 75707
+p75707 = prime 17 75707 2 [ 2, 37853 ] (two, (p37853, tt)) refl
+
+p_116_bits : Divides 75445702479781427272750846543864801
+p_116_bits = prime 116 75445702479781427272750846543864801 7
+     [ 2, 2, 2, 2, 2, 3, 3, 5, 5, 75707, 72106336199, 1919519569386763 ]
+      (two, (two, (two, (two, (two, (p3, (p3, (p5, (p5, (p75707, (p_37_bits, (p_51_bits, tt)))))))))))) refl
+
+p131 : Divides 131
+p131 = prime 8 131 2 [ 2, 5, 13 ] (two, (p5, (p13, tt))) refl
+
+p132049 : Divides 132049
+p132049 = prime 18 132049 26 [ 2, 2, 2, 2, 3, 3, 7, 131 ] (two, (two, (two, (two, (p3, (p3, (p7, (p131, tt)))))))) refl
+
+p53 : Divides 53
+p53 = prime 6 53 2 [ 2, 2, 13 ] (two, (two, (p13, tt))) refl
+
+p107 : Divides 107
+p107 = prime 7 107 2 [ 2, 53 ] (two, (p53, tt)) refl
+
+p1723 : Divides 1723
+p1723 = prime 11 1723 3 [ 2, 3, 7, 41 ] (two, (p3, (p7, (p41, tt)))) refl
+
+p430751 : Divides 430751
+p430751 = prime 19 430751 17 [ 2, 5, 5, 5, 1723 ] (two, (p5, (p5, (p5, (p1723, tt))))) refl
+
+p43 : Divides 43
+p43 = prime 6 43 3 [ 2, 3, 7 ] (two, (p3, (p7, tt))) refl
+
+p173 : Divides 173
+p173 = prime 8 173 2 [ 2, 2, 43 ] (two, (two, (p43, tt))) refl
+
+p4153 : Divides 4153
+p4153 = prime 13 4153 5 [ 2, 2, 2, 3, 173 ] (two, (two, (two, (p3, (p173, tt))))) refl
+
+p31 : Divides 31
+p31 = prime 5 31 3 [ 2, 3, 5 ] (two, (p3, (p5, tt))) refl
+
+p37 : Divides 37
+p37 = prime 6 37 2 [ 2, 2, 3, 3 ] (two, (two, (p3, (p3, tt)))) refl
+
+p223 : Divides 223
+p223 = prime 8 223 3 [ 2, 3, 37 ] (two, (p3, (p37, tt))) refl
+
+p_55_bits : Divides 31757755568855353
+p_55_bits = prime 55 31757755568855353 10
+     [ 2, 2, 2, 3, 31, 107, 223, 4153, 430751 ]
+      (two, (two, (two, (p3, (p31, (p107, (p223, (p4153, (p430751, tt))))))))) refl
+
+p59 : Divides 59
+p59 = prime 6 59 2 [ 2, 29 ] (two, (p29, tt)) refl
+
+p487 : Divides 487
+p487 = prime 9 487 3 [ 2, 3, 3, 3, 3, 3 ] (two, (p3, (p3, (p3, (p3, (p3, tt)))))) refl
+
+p57467 : Divides 57467
+p57467 = prime 16 57467 2 [ 2, 59, 487 ] (two, (p59, (p487, tt))) refl
+
+p3727 : Divides 3727
+p3727 = prime 12 3727 3 [ 2, 3, 3, 3, 3, 23 ] (two, (p3, (p3, (p3, (p3, (p23, tt)))))) refl
+
+p1923133 : Divides 1923133
+p1923133 = prime 21 1923133 2 [ 2, 2, 3, 43, 3727 ] (two, (two, (p3, (p43, (p3727, tt))))) refl
+
+p_236_bits : Divides 74058212732561358302231226437062788676166966415465897661863160754340907
+p_236_bits = prime 236 74058212732561358302231226437062788676166966415465897661863160754340907 2
+     [ 2, 3, 353, 57467, 132049, 1923133, 31757755568855353, 75445702479781427272750846543864801 ]
+      (two, (p3, (p353, (p57467, (p132049, (p1923133, (p_55_bits, (p_116_bits, tt)))))))) refl
+
+p239 : Divides 239
+p239 = prime 8 239 7 [ 2, 7, 17 ] (two, (p7, (p17, tt))) refl
+
+p479 : Divides 479
+p479 = prime 9 479 13 [ 2, 239 ] (two, (p239, tt)) refl
+
+p32573 : Divides 32573
+p32573 = prime 15 32573 2 [ 2, 2, 17, 479 ] (two, (two, (p17, (p479, tt)))) refl
+
+p65147 : Divides 65147
+p65147 = prime 16 65147 2 [ 2, 32573 ] (two, (p32573, tt)) refl
+
+-- a^(p - 1) is 1 modulo p, unless a is 0 there.
+pub fermat : Good p
+fermat = lucas 255 p 2
+     [ 2, 2, 3, 65147, 74058212732561358302231226437062788676166966415465897661863160754340907 ]
+      (two, (two, (p3, (p65147, (p_236_bits, tt))))) refl

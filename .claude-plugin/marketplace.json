@@ -1,0 +1,15 @@
+{
+  "name": "ed25519-dalek-rattle",
+  "owner": {
+    "name": "jiayaoqijia",
+    "url": "https://github.com/jiayaoqijia"
+  },
+  "description": "Use ed25519-dalek-rattle, proved Ed25519 signatures for Rattle: keys, signing, verify and verify_strict, and proofs about which signatures are valid. For research only, and not for real keys.",
+  "plugins": [
+    {
+      "name": "ed25519-dalek-rattle",
+      "source": "./",
+      "description": "Use ed25519-dalek-rattle, proved Ed25519 signatures for Rattle: keys, signing, verify and verify_strict, and proofs about which signatures are valid. For research only, and not for real keys."
+    }
+  ]
+}

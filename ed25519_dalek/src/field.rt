@@ -1,0 +1,363 @@
+// Copyright 2026 The ed25519-dalek-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Numbers modulo p = 2^255 - 19, in five limbs of 51 bits (RFC 8032, section 5.1.1).
+//!
+//! Nothing here branches on a limb or uses one as an index. A product is an `Fe`, whose limbs are just above 51 bits at
+//! most. A few of them can be added up without carries, which gives a `Sum`, and a product takes those.
+
+use std::hint::black_box;
+use std::marker::Model;
+
+use crate::scalar::Number;
+
+ghost { from Rattle.ed25519_dalek.specs.Limbs use Loose, Tight, limbs };
+
+const MASK: u64 = 0x7ffffffffffff;
+const WIDE_MASK: u128 = 0x7ffffffffffff;
+
+#[derive(Clone, Copy)]
+pub(crate) struct Fe {
+    l0: u64,
+    l1: u64,
+    l2: u64,
+    l3: u64,
+    l4: u64,
+    ghost small: { Tight l0 l1 l2 l3 l4 },
+}
+
+impl Model for Fe {
+    ghost Value = { ℕ };
+    ghost Fe = { λ l0 l1 l2 l3 l4. limbs l0 l1 l2 l3 l4 % specs.p };
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Sum {
+    l0: u64,
+    l1: u64,
+    l2: u64,
+    l3: u64,
+    l4: u64,
+    ghost small: { Loose l0 l1 l2 l3 l4 },
+}
+
+impl Model for Sum {
+    ghost Value = { ℕ };
+    ghost Sum = { λ l0 l1 l2 l3 l4. limbs l0 l1 l2 l3 l4 % specs.p };
+}
+
+/// 0 and 1.
+pub(crate) const ZERO: Fe = Fe { l0: 0, l1: 0, l2: 0, l3: 0, l4: 0 };
+pub(crate) const ONE: Fe = Fe { l0: 1, l1: 0, l2: 0, l3: 0, l4: 0 };
+/// The d of the curve.
+pub(crate) const D: Fe =
+    Fe { l0: 0x34dca135978a3, l1: 0x1a8283b156ebd, l2: 0x5e7a26001c029, l3: 0x739c663a03cbb, l4: 0x52036cee2b6ff };
+/// Two times d.
+pub(crate) const TWICE_D: Fe =
+    Fe { l0: 0x69b9426b2f159, l1: 0x35050762add7a, l2: 0x3cf44c0038052, l3: 0x6738cc7407977, l4: 0x2406d9dc56dff };
+/// 2^((p - 1) / 4), whose square is -1.
+pub(crate) const ROOT_OF_MINUS_1: Fe =
+    Fe { l0: 0x61b274a0ea0b0, l1: 0xd5a5fc8f189d, l2: 0x7ef5e9cbd0c60, l3: 0x78595a6804c9e, l4: 0x2b8324804fc1d };
+
+impl Fe {
+    /// The same number, as a product takes it.
+    #[inline(always)]
+    pub(crate) fn sum(self) -> Sum
+        ensures { result ≡ self }
+    {
+        Sum { l0: self.l0, l1: self.l1, l2: self.l2, l3: self.l3, l4: self.l4 }
+    }
+}
+
+#[inline(always)]
+pub(crate) fn add(a: Fe, b: Fe) -> Sum
+    ensures { result ≡ specs.add a b }
+{
+    Sum { l0: a.l0 + b.l0, l1: a.l1 + b.l1, l2: a.l2 + b.l2, l3: a.l3 + b.l3, l4: a.l4 + b.l4 }
+}
+
+/// The limbs of 2p are added first, so that nothing goes below 0.
+#[inline(always)]
+pub(crate) fn sub(a: Fe, b: Fe) -> Sum
+    ensures { result ≡ specs.sub a b }
+{
+    Sum {
+        l0: a.l0 + 0xfffffffffffda - b.l0,
+        l1: a.l1 + 0xffffffffffffe - b.l1,
+        l2: a.l2 + 0xffffffffffffe - b.l2,
+        l3: a.l3 + 0xffffffffffffe - b.l3,
+        l4: a.l4 + 0xffffffffffffe - b.l4,
+    }
+}
+
+/// A number from limbs that are in their place already.
+#[inline(always)]
+pub(crate) fn limbs(l0: u64, l1: u64, l2: u64, l3: u64, l4: u64) -> Fe
+    requires { (l0 < 2 ^ 51) × (l1 < 2 ^ 51) × (l2 < 2 ^ 51) × (l3 < 2 ^ 51) × (l4 < 2 ^ 51) }
+    ensures { result ≡ limbs l0 l1 l2 l3 l4 % specs.p }
+{
+    Fe { l0, l1, l2, l3, l4 }
+}
+
+/// The product of two limbs.
+#[inline(always)]
+fn wide(a: u64, b: u64) -> u128
+    requires { (a < 2 ^ 54) × (b < 2 ^ 54) }
+    ensures { (result ≡ a * b) × (result < 2 ^ 108) }
+{
+    a as u128 * b as u128
+}
+
+/// The same where 19 is already in `b`: 2^255 counts as 19.
+#[inline(always)]
+fn wide_back(a: u64, b: u64) -> u128
+    requires { (a < 2 ^ 54) × (b < 19 * 2 ^ 54) }
+    ensures { (result ≡ a * b) × (result < 19 * 2 ^ 108) }
+{
+    a as u128 * b as u128
+}
+
+/// Five sums of products, with their carries taken out.
+#[inline(always)]
+fn carry(c0: u128, c1: u128, c2: u128, c3: u128, c4: u128) -> Fe
+    requires { (c0 < 2 ^ 115) × (c1 < 2 ^ 115) × (c2 < 2 ^ 115) × (c3 < 2 ^ 115) × (c4 < 5 * 2 ^ 108) }
+    ensures { result ≡ limbs c0 c1 c2 c3 c4 % specs.p }
+{
+    let c1 = c1 + (c0 >> 51);
+    let c2 = c2 + (c1 >> 51);
+    let c3 = c3 + (c2 >> 51);
+    let c4 = c4 + (c3 >> 51);
+    let l0 = (c0 & WIDE_MASK) as u64 + 19 * (c4 >> 51) as u64;
+    Fe {
+        l0: l0 & MASK,
+        l1: (c1 & WIDE_MASK) as u64 + (l0 >> 51),
+        l2: (c2 & WIDE_MASK) as u64,
+        l3: (c3 & WIDE_MASK) as u64,
+        l4: (c4 & WIDE_MASK) as u64,
+    }
+}
+
+#[inline(always)]
+pub(crate) fn mul(a: Sum, b: Sum) -> Fe
+    ensures { result ≡ specs.mul a b }
+{
+    let (b1, b2, b3, b4) = (19 * b.l1, 19 * b.l2, 19 * b.l3, 19 * b.l4);
+    carry(
+        wide(a.l0, b.l0) + wide_back(a.l4, b1) + wide_back(a.l3, b2) + wide_back(a.l2, b3) + wide_back(a.l1, b4),
+        wide(a.l1, b.l0) + wide(a.l0, b.l1) + wide_back(a.l4, b2) + wide_back(a.l3, b3) + wide_back(a.l2, b4),
+        wide(a.l2, b.l0) + wide(a.l1, b.l1) + wide(a.l0, b.l2) + wide_back(a.l4, b3) + wide_back(a.l3, b4),
+        wide(a.l3, b.l0) + wide(a.l2, b.l1) + wide(a.l1, b.l2) + wide(a.l0, b.l3) + wide_back(a.l4, b4),
+        wide(a.l4, b.l0) + wide(a.l3, b.l1) + wide(a.l2, b.l2) + wide(a.l1, b.l3) + wide(a.l0, b.l4),
+    )
+}
+
+#[inline(always)]
+pub(crate) fn square(a: Sum) -> Fe
+    ensures { result ≡ specs.mul a a }
+{
+    let (a3, a4) = (19 * a.l3, 19 * a.l4);
+    carry(
+        wide(a.l0, a.l0) + 2 * (wide_back(a.l1, a4) + wide_back(a.l2, a3)),
+        wide_back(a.l3, a3) + 2 * (wide(a.l0, a.l1) + wide_back(a.l2, a4)),
+        wide(a.l1, a.l1) + 2 * (wide(a.l0, a.l2) + wide_back(a.l4, a3)),
+        wide_back(a.l4, a4) + 2 * (wide(a.l0, a.l3) + wide(a.l1, a.l2)),
+        wide(a.l2, a.l2) + 2 * (wide(a.l0, a.l4) + wide(a.l1, a.l3)),
+    )
+}
+
+/// The same number in limbs that a product would have.
+#[inline(always)]
+pub(crate) fn settle(a: Sum) -> Fe
+    ensures { result ≡ a }
+{
+    Fe {
+        l0: (a.l0 & MASK) + 19 * (a.l4 >> 51),
+        l1: (a.l1 & MASK) + (a.l0 >> 51),
+        l2: (a.l2 & MASK) + (a.l1 >> 51),
+        l3: (a.l3 & MASK) + (a.l2 >> 51),
+        l4: (a.l4 & MASK) + (a.l3 >> 51),
+    }
+}
+
+/// `a + b - c`
+#[inline(always)]
+pub(crate) fn add_sub(a: Fe, b: Fe, c: Fe) -> Sum
+    ensures { result ≡ specs.sub (specs.add a b) c }
+{
+    Sum {
+        l0: a.l0 + b.l0 + 0xfffffffffffda - c.l0,
+        l1: a.l1 + b.l1 + 0xffffffffffffe - c.l1,
+        l2: a.l2 + b.l2 + 0xffffffffffffe - c.l2,
+        l3: a.l3 + b.l3 + 0xffffffffffffe - c.l3,
+        l4: a.l4 + b.l4 + 0xffffffffffffe - c.l4,
+    }
+}
+
+/// `2 * a + (b - c)`
+#[inline(always)]
+pub(crate) fn twice_add_sub(a: Fe, b: Fe, c: Fe) -> Sum
+    ensures { result ≡ specs.add (specs.mul 2 a) (specs.sub b c) }
+{
+    Sum {
+        l0: 2 * a.l0 + b.l0 + 0xfffffffffffda - c.l0,
+        l1: 2 * a.l1 + b.l1 + 0xffffffffffffe - c.l1,
+        l2: 2 * a.l2 + b.l2 + 0xffffffffffffe - c.l2,
+        l3: 2 * a.l3 + b.l3 + 0xffffffffffffe - c.l3,
+        l4: 2 * a.l4 + b.l4 + 0xffffffffffffe - c.l4,
+    }
+}
+
+/// `2 * a + b`
+#[inline(always)]
+pub(crate) fn twice_add(a: Fe, b: Fe) -> Sum
+    ensures { result ≡ specs.add (specs.mul 2 a) b }
+{
+    Sum {
+        l0: 2 * a.l0 + b.l0,
+        l1: 2 * a.l1 + b.l1,
+        l2: 2 * a.l2 + b.l2,
+        l3: 2 * a.l3 + b.l3,
+        l4: 2 * a.l4 + b.l4,
+    }
+}
+
+/// `2 * a - b`
+#[inline(always)]
+pub(crate) fn twice_sub(a: Fe, b: Fe) -> Sum
+    ensures { result ≡ specs.sub (specs.mul 2 a) b }
+{
+    Sum {
+        l0: 2 * a.l0 + 0xfffffffffffda - b.l0,
+        l1: 2 * a.l1 + 0xffffffffffffe - b.l1,
+        l2: 2 * a.l2 + 0xffffffffffffe - b.l2,
+        l3: 2 * a.l3 + 0xffffffffffffe - b.l3,
+        l4: 2 * a.l4 + 0xffffffffffffe - b.l4,
+    }
+}
+
+// ---- Choosing without a branch
+
+/// All bits of `mask` are the same.
+#[inline(always)]
+fn choose_limb(mask: u64, a: u64, b: u64) -> u64
+    requires { (mask ≡ 0) ⊎ (mask ≡ 2 ^ 64 - 1) }
+    ensures { result ≡ cond (eqb mask 0) b a }
+{
+    b ^ (mask & (a ^ b))
+}
+
+/// `a` if the bit is 1, and `b` if it is 0.
+#[inline(always)]
+pub(crate) fn choose(bit: u64, a: Fe, b: Fe) -> Fe
+    requires { bit < 2 }
+    ensures { result ≡ cond (eqb bit 1) a b }
+{
+    let mask = black_box(0u64.wrapping_sub(bit));
+    Fe {
+        l0: choose_limb(mask, a.l0, b.l0),
+        l1: choose_limb(mask, a.l1, b.l1),
+        l2: choose_limb(mask, a.l2, b.l2),
+        l3: choose_limb(mask, a.l3, b.l3),
+        l4: choose_limb(mask, a.l4, b.l4),
+    }
+}
+
+// ---- Between limbs and words
+
+/// The lower 255 bits of a number.
+pub(crate) fn from_number(n: Number) -> Fe
+    ensures { result ≡ n % 2 ^ 255 % specs.p }
+{
+    Fe {
+        l0: n.w0 & MASK,
+        l1: (n.w0 >> 51) + ((n.w1 & 0x3fffffffff) << 13),
+        l2: (n.w1 >> 38) + ((n.w2 & 0x1ffffff) << 26),
+        l3: (n.w2 >> 25) + ((n.w3 & 0xfff) << 39),
+        l4: (n.w3 >> 12) & MASK,
+    }
+}
+
+/// The number itself, below p. The limbs may stand for p or more, but not for twice p. Adding 19 finds out, as that
+/// reaches 2^255 exactly if p is reached.
+pub(crate) fn number(a: Fe) -> Number
+    ensures { (result ≡ a) × (a < specs.p) }
+{
+    let carry = (a.l0 + 19) >> 51;
+    let carry = (a.l1 + carry) >> 51;
+    let carry = (a.l2 + carry) >> 51;
+    let carry = (a.l3 + carry) >> 51;
+    let more = (a.l4 + carry) >> 51;
+    let l0 = a.l0 + 19 * more;
+    let l1 = a.l1 + (l0 >> 51);
+    let l2 = a.l2 + (l1 >> 51);
+    let l3 = a.l3 + (l2 >> 51);
+    let l4 = a.l4 + (l3 >> 51);
+    Number {
+        w0: (l0 & MASK) + ((l1 & 0x1fff) << 51),
+        w1: ((l1 & MASK) >> 13) + ((l2 & 0x3ffffff) << 38),
+        w2: ((l2 & MASK) >> 26) + ((l3 & 0x7fffffffff) << 25),
+        w3: ((l3 & MASK) >> 39) + ((l4 & MASK) << 12),
+    }
+}
+
+/// This branches, so it is for public numbers only.
+pub(crate) fn equal(a: Fe, b: Fe) -> bool
+    ensures { result ≡ eqb a b }
+{
+    let (a, b) = (number(a), number(b));
+    a.w0 == b.w0 && a.w1 == b.w1 && a.w2 == b.w2 && a.w3 == b.w3
+}
+
+// ---- Powers
+
+/// `a` to the power of 2^n.
+fn square_times(a: Fe, n: u32) -> Fe
+    requires { 1 ≤ n }
+    ensures { result ≡ specs.power a (2 ^ n) }
+{
+    let mut power = square(a.sum());
+    for i in 1..n {
+        power = square(power.sum());
+    }
+    power
+}
+
+/// `a` to the power of 2^250 - 1, and of 11.
+fn power_250(a: Fe) -> (Fe, Fe)
+    ensures { (result.0 ≡ specs.power a (2 ^ 250 - 1)) × (result.1 ≡ specs.power a 11) }
+{
+    let a2 = square(a.sum());
+    let a9 = times(square_times(a2, 2), a);
+    let a11 = times(a9, a2);
+    let b5 = times(square(a11.sum()), a9);
+    let b10 = times(square_times(b5, 5), b5);
+    let b20 = times(square_times(b10, 10), b10);
+    let b40 = times(square_times(b20, 20), b20);
+    let b50 = times(square_times(b40, 10), b10);
+    let b100 = times(square_times(b50, 50), b50);
+    let b200 = times(square_times(b100, 100), b100);
+    let b250 = times(square_times(b200, 50), b50);
+    (b250, a11)
+}
+
+#[inline(always)]
+pub(crate) fn times(a: Fe, b: Fe) -> Fe
+    ensures { result ≡ specs.mul a b }
+{
+    mul(a.sum(), b.sum())
+}
+
+pub(crate) fn inverse(a: Fe) -> Fe
+    ensures { result ≡ specs.inverse a }
+{
+    let (b250, a11) = power_250(a);
+    times(square_times(b250, 5), a11)
+}
+
+/// The power that finds a square root.
+pub(crate) fn power_for_root(a: Fe) -> Fe
+    ensures { result ≡ specs.power a ((specs.p - 5) / 8) }
+{
+    let (b250, _) = power_250(a);
+    times(square_times(b250, 2), a)
+}

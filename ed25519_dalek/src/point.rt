@@ -1,0 +1,422 @@
+// Copyright 2026 The ed25519-dalek-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Points of the curve (RFC 8032, sections 5.1.2 to 5.1.4).
+//!
+//! The formulas are the RFC's. Multiples are not computed bit by bit as there, but with four or eight bits at a time.
+//! `specs/Lemmas/Windows.antt` proves that this gives the same.
+
+use std::marker::Model;
+
+use crate::bytes::{load, store};
+use crate::field;
+use crate::field::{Fe, Sum, equal, inverse, limbs, number, power_for_root, settle, square, times};
+use crate::scalar::Number;
+use crate::table::{COMB, WIDE};
+
+ghost { from Rattle.ed25519_dalek.specs use affine, little_endian };
+ghost { from Rattle.ed25519_dalek.specs.Lemmas.Curve use Fine, Spot, opposite };
+ghost { from Rattle.ed25519_dalek.specs.Lemmas.Multiples use Is, mult };
+ghost { from Rattle.ed25519_dalek.specs.Lemmas.Signing use base_spot };
+ghost { from Rattle.ed25519_dalek.specs.Lemmas.Windows use both, digit };
+ghost { from Rattle.ed25519_dalek.specs.Limbs use Addend, Factors, FlatAddend, ShortPoint };
+ghost { from Rattle.ed25519_dalek.specs.Limbs use addend, flat, short, sixteen, whole };
+ghost { from native.List use get_elem? };
+ghost { from std.Option use some };
+
+/// x = X / Z, y = Y / Z, and x * y = T / Z.
+#[derive(Clone, Copy)]
+pub(crate) struct Extended {
+    x: Fe,
+    y: Fe,
+    z: Fe,
+    t: Fe,
+}
+
+impl Model for Extended {
+    ghost Value = { specs.Point };
+    ghost Extended = { λ x y z t. record { X = x; Y = y; Z = z; T = t } };
+}
+
+/// A point without its T, which doubling and encoding do not need.
+#[derive(Clone, Copy)]
+pub(crate) struct Short {
+    x: Fe,
+    y: Fe,
+    z: Fe,
+}
+
+impl Model for Short {
+    ghost Value = { ShortPoint };
+    ghost Short = { λ x y z. record { X = x; Y = y; Z = z } };
+}
+
+/// The E, F, G and H of the RFC's formulas. Their products are the point.
+#[derive(Clone, Copy)]
+struct Parts {
+    e: Sum,
+    f: Sum,
+    g: Sum,
+    h: Sum,
+}
+
+impl Model for Parts {
+    ghost Value = { Factors };
+    ghost Parts = { λ e f g h. record { E = e; F = f; G = g; H = h } };
+}
+
+/// A point as the second half of an addition.
+#[derive(Clone, Copy)]
+struct Prepared {
+    minus: Sum,
+    plus: Sum,
+    t2d: Fe,
+    z2: Sum,
+}
+
+impl Model for Prepared {
+    ghost Value = { Addend };
+    ghost Prepared = { λ minus plus t2d z2. record { minus = minus; plus = plus; t2d = t2d; z2 = z2 } };
+}
+
+/// The same for a point whose Z is 1.
+#[derive(Clone, Copy)]
+struct Flat {
+    minus: Fe,
+    plus: Fe,
+    t2d: Fe,
+}
+
+impl Model for Flat {
+    ghost Value = { FlatAddend };
+    ghost Flat = { λ minus plus t2d. record { minus = minus; plus = plus; t2d = t2d } };
+}
+
+pub(crate) fn neutral() -> Extended
+    ensures { result ≡ specs.neutral }
+{
+    Extended { x: field::ZERO, y: field::ONE, z: field::ONE, t: field::ZERO }
+}
+
+/// The point (x, y).
+pub(crate) fn at(x: Fe, y: Fe) -> Extended
+    ensures { result ≡ affine x y }
+{
+    Extended { x, y, z: field::ONE, t: times(x, y) }
+}
+
+impl Extended {
+    #[inline(always)]
+    pub(crate) fn short(self) -> Short
+        ensures { result ≡ short self }
+    {
+        Short { x: self.x, y: self.y, z: self.z }
+    }
+}
+
+impl Parts {
+    #[inline(always)]
+    fn extended(self) -> Extended
+        ensures { result ≡ whole self }
+    {
+        Extended {
+            x: field::mul(self.e, self.f),
+            y: field::mul(self.g, self.h),
+            z: field::mul(self.f, self.g),
+            t: field::mul(self.e, self.h),
+        }
+    }
+
+    #[inline(always)]
+    fn short(self) -> Short
+        ensures { result ≡ short (whole self) }
+    {
+        Short { x: field::mul(self.e, self.f), y: field::mul(self.g, self.h), z: field::mul(self.f, self.g) }
+    }
+}
+
+// ---- Adding and doubling
+
+#[inline(always)]
+fn add(p: Extended, q: Prepared) -> Parts
+    ensures { (Q : specs.Point) → q ≡ addend Q → whole result ≡ specs.plus p Q }
+{
+    let a = field::mul(field::sub(p.y, p.x), q.minus);
+    let b = field::mul(field::add(p.y, p.x), q.plus);
+    let c = times(p.t, q.t2d);
+    let d = field::mul(p.z.sum(), q.z2);
+    Parts { e: field::sub(b, a), f: field::sub(d, c), g: field::add(d, c), h: field::add(b, a) }
+}
+
+#[inline(always)]
+fn add_flat(p: Extended, q: Flat) -> Parts
+    ensures { (a : Spot) → q ≡ flat a → whole result ≡ specs.plus p (affine a.x a.y) }
+{
+    let a = field::mul(field::sub(p.y, p.x), q.minus.sum());
+    let b = field::mul(field::add(p.y, p.x), q.plus.sum());
+    let c = times(p.t, q.t2d);
+    Parts { e: field::sub(b, a), f: field::twice_sub(p.z, c), g: field::twice_add(p.z, c), h: field::add(b, a) }
+}
+
+#[inline(always)]
+fn double(p: Short) -> Parts
+    ensures { (P : specs.Point) → p ≡ short P → whole result ≡ specs.double P }
+{
+    let a = square(p.x.sum());
+    let b = square(p.y.sum());
+    let zz = square(p.z.sum());
+    let both = square(field::add(p.x, p.y));
+    Parts {
+        e: field::add_sub(a, b, both),
+        f: field::twice_add_sub(zz, a, b),
+        g: field::sub(a, b),
+        h: field::add(a, b),
+    }
+}
+
+/// 16 times the point.
+#[inline(always)]
+fn sixteen(p: Short) -> Parts
+    ensures { (P : specs.Point) → p ≡ short P → whole result ≡ sixteen P }
+{
+    double(double(double(double(p).short()).short()).short())
+}
+
+#[inline(always)]
+fn prepare(p: Extended) -> Prepared
+    ensures { result ≡ addend p }
+{
+    Prepared {
+        minus: field::sub(p.y, p.x),
+        plus: field::add(p.y, p.x),
+        t2d: times(p.t, field::TWICE_D),
+        z2: field::add(p.z, p.z),
+    }
+}
+
+pub(crate) fn negative(p: Extended) -> Extended
+    ensures { result ≡ specs.negative p }
+{
+    Extended { x: settle(field::sub(field::ZERO, p.x)), y: p.y, z: p.z, t: settle(field::sub(field::ZERO, p.t)) }
+}
+
+impl Prepared {
+    /// The point with the opposite x.
+    #[inline(always)]
+    fn turned(self) -> Prepared
+        ensures { (Q : specs.Point) → self ≡ addend Q → result ≡ addend (specs.negative Q) }
+    {
+        Prepared { minus: self.plus, plus: self.minus, t2d: settle(field::sub(field::ZERO, self.t2d)), z2: self.z2 }
+    }
+}
+
+impl Flat {
+    /// The point with the opposite x.
+    #[inline(always)]
+    fn turned(self) -> Flat
+        ensures { (a : Spot) → self ≡ flat a → result ≡ flat (opposite a) }
+    {
+        Flat { minus: self.plus, plus: self.minus, t2d: settle(field::sub(field::ZERO, self.t2d)) }
+    }
+}
+
+// ---- Multiples of the base point, where the number may be a secret
+
+/// 1 if the two are equal, and 0 if not, without a branch.
+#[inline(always)]
+fn is_equal(a: u64, b: u64) -> u64
+    requires { (a < 16) × (b < 16) }
+    ensures { result ≡ cond (eqb a b) 1 0 }
+{
+    1 - (((a ^ b) + 15) >> 4)
+}
+
+/// `a` if the bit is 1, and `b` if it is 0, without a branch.
+#[inline(always)]
+fn choose(bit: u64, a: Flat, b: Flat) -> Flat
+    requires { bit < 2 }
+    ensures { result ≡ cond (eqb bit 1) a b }
+{
+    Flat {
+        minus: field::choose(bit, a.minus, b.minus),
+        plus: field::choose(bit, a.plus, b.plus),
+        t2d: field::choose(bit, a.t2d, b.t2d),
+    }
+}
+
+/// A row of the first table. Its place is no secret.
+#[inline(always)]
+fn comb(i: usize, j: usize) -> Flat
+    requires { (i < 32) × (j < 8) }
+    ensures { result ≡ flat (mult ((j + 1) * 256 ^ i) base_spot) }
+{
+    let [a0, a1, a2, a3, a4, b0, b1, b2, b3, b4, c0, c1, c2, c3, c4] = COMB[i][j];
+    Flat { minus: limbs(a0, a1, a2, a3, a4), plus: limbs(b0, b1, b2, b3, b4), t2d: limbs(c0, c1, c2, c3, c4) }
+}
+
+/// What the digit x stands for in the place of 256^i: x - 8 times 256^i B. It reads all eight rows of the place, and
+/// doesn't branch.
+fn pick(i: usize, x: u64) -> Flat
+    requires { (i < 32) × (x < 16) }
+    ensures { result ≡ flat (digit 8 x (256 ^ i) base_spot) }
+{
+    let high = x >> 3;
+    let low = x & 7;
+    let size = high * low + (1 - high) * (8 - low);
+    let mut found = Flat { minus: field::ONE, plus: field::ONE, t2d: field::ZERO };
+    for j in 0..8usize {
+        found = choose(is_equal(size, j as u64 + 1), comb(i, j), found);
+    }
+    choose(high, found, found.turned())
+}
+
+/// `[n]B` for the base point B. `n` may be a secret.
+///
+/// The digits in odd places come first. After that, 16 times their sum takes them where they belong.
+pub(crate) fn multiple_of_base(n: Number) -> Extended
+    requires { n < 2 ^ 253 }
+    ensures { Is result (mult n base_spot) }
+{
+    let digits = store(n.add_to_each(0x8888888888888888));
+    let mut sum = neutral();
+    for i in 0..32usize {
+        sum = add_flat(sum, pick(i, (digits[i] >> 4) as u64)).extended();
+    }
+    sum = sixteen(sum.short()).extended();
+    for i in 0..32usize {
+        sum = add_flat(sum, pick(i, (digits[i] & 15) as u64)).extended();
+    }
+    sum
+}
+
+// ---- Multiples for verifying, where all numbers are public
+
+/// What the digits 0 to 15 stand for: -8 to 7 times the point.
+fn multiples(p: Extended) -> [Prepared; 16]
+    ensures {
+        (a : Spot) → Fine a → Is p a → (x : ℕ) → x < 16
+        → (Q : specs.Point) × (get_elem? result x ≡ some (addend Q)) × Is Q (digit 8 x 1 a)
+    }
+{
+    let a1 = prepare(p);
+    let a2 = double(p.short()).extended();
+    let a3 = add(a2, a1).extended();
+    let a4 = add(a3, a1).extended();
+    let a5 = add(a4, a1).extended();
+    let a6 = add(a5, a1).extended();
+    let a7 = add(a6, a1).extended();
+    let a8 = add(a7, a1).extended();
+    let (a2, a3, a4, a5, a6, a7) = (prepare(a2), prepare(a3), prepare(a4), prepare(a5), prepare(a6), prepare(a7));
+    [
+        prepare(a8).turned(), a7.turned(), a6.turned(), a5.turned(), a4.turned(), a3.turned(), a2.turned(),
+        a1.turned(), prepare(neutral()), a1, a2, a3, a4, a5, a6, a7,
+    ]
+}
+
+/// A row of the second table.
+#[inline(always)]
+fn wide(j: usize) -> Flat
+    requires { j < 129 }
+    ensures { result ≡ flat (mult j base_spot) }
+{
+    let [a0, a1, a2, a3, a4, b0, b1, b2, b3, b4, c0, c1, c2, c3, c4] = WIDE[j];
+    Flat { minus: limbs(a0, a1, a2, a3, a4), plus: limbs(b0, b1, b2, b3, b4), t2d: limbs(c0, c1, c2, c3, c4) }
+}
+
+/// What the digit x stands for: x - 128 times B.
+#[inline(always)]
+fn pick_wide(x: u8) -> Flat
+    ensures { result ≡ flat (digit 128 x 1 base_spot) }
+{
+    let x = x as usize;
+    if x < 128 { wide(128 - x).turned() } else { wide(x - 128) }
+}
+
+/// `[k]P + [s]B` for the base point B, with the doublings shared. This branches and reads tables by the digits, so it
+/// is for public numbers only.
+pub(crate) fn sum_of_multiples(k: Number, p: Extended, s: Number) -> Short
+    requires { (k < 2 ^ 253) × (s < 2 ^ 253) }
+    ensures {
+        (a : Spot) → Fine a → Is p a → (R : specs.Point) × (result ≡ short R) × Is R (both a base_spot k s)
+    }
+{
+    let table = multiples(p);
+    let k = store(k.add_to_each(0x8888888888888888));
+    let s = store(s.add_to_each(0x8080808080808080));
+    let mut sum = neutral().short();
+    for i in 0..32usize {
+        let j = 31 - i;
+        let upper = add(sixteen(sum).extended(), table[(k[j] >> 4) as usize]).short();
+        let lower = add(sixteen(upper).extended(), table[(k[j] & 15) as usize]).extended();
+        sum = add_flat(lower, pick_wide(s[j])).short();
+    }
+    sum
+}
+
+// ---- Bytes
+
+/// x and y.
+pub(crate) fn coordinates(p: Short) -> (Fe, Fe)
+    ensures {
+        (P : specs.Point) → p ≡ short P
+        → (result.0 ≡ specs.mul P.X (specs.inverse P.Z)) × (result.1 ≡ specs.mul P.Y (specs.inverse P.Z))
+    }
+{
+    let z = inverse(p.z);
+    (times(p.x, z), times(p.y, z))
+}
+
+/// The 32 bytes of section 5.1.2.
+pub(crate) fn pack(x: Fe, y: Fe) -> [u8; 32]
+    ensures { result ≡ little_endian 32 (y + x % 2 * 2 ^ 255) }
+{
+    let x = number(x);
+    let y = number(y);
+    store(Number { w0: y.w0, w1: y.w1, w2: y.w2, w3: y.w3 + ((x.w0 % 2) << 63) })
+}
+
+pub(crate) fn encode(p: Short) -> [u8; 32]
+    ensures { (P : specs.Point) → p ≡ short P → result ≡ specs.encode P }
+{
+    let (x, y) = coordinates(p);
+    pack(x, y)
+}
+
+/// Whether eight times the point is the neutral point.
+pub(crate) fn is_small(p: Extended) -> bool
+    ensures { result ≡ specs.small p }
+{
+    let p = double(double(double(p.short()).short()).short()).short();
+    equal(p.x, field::ZERO) && equal(p.y, p.z)
+}
+
+/// A number x with v * x^2 = u, if there is one.
+fn root(u: Fe, v: Fe) -> Option<Fe>
+    ensures { result ≡ specs.root u v }
+{
+    let v3 = times(square(v.sum()), v);
+    let v7 = times(square(v3.sum()), v);
+    let x = times(times(u, v3), power_for_root(times(u, v7)));
+    let vxx = times(v, square(x.sum()));
+    if equal(vxx, u) {
+        Some(x)
+    } else if equal(vxx, settle(field::sub(field::ZERO, u))) {
+        Some(times(x, field::ROOT_OF_MINUS_1))
+    } else {
+        None
+    }
+}
+
+/// The point of these bytes, if there is one. It is more lenient than section 5.1.3, as `specs.decompress` says.
+pub(crate) fn decompress(bytes: &[u8; 32]) -> Option<Extended>
+    ensures { result ≡ specs.decompress bytes.now }
+{
+    let n = load(bytes);
+    let y = field::from_number(n);
+    let yy = square(y.sum());
+    let u = settle(field::sub(yy, field::ONE));
+    let v = settle(field::add(times(field::D, yy), field::ONE));
+    let x = root(u, v)?;
+    let x = if number(x).w0 % 2 == n.w3 >> 63 { x } else { settle(field::sub(field::ZERO, x)) };
+    Some(at(x, y))
+}

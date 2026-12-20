@@ -1,0 +1,345 @@
+// Copyright 2026 The ed25519-dalek-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Numbers of 256 bits, and arithmetic modulo the order of the base point, which is 2^252 + C.
+//!
+//! The arithmetic works on limbs of 42 bits, because 252 is 6 times 42. Nothing in it branches on a number or uses one
+//! as an index.
+
+use std::marker::Model;
+
+use crate::bytes::load_wide;
+
+ghost { from Rattle.ed25519_dalek.specs.Limbs use Small, limbs_42, words };
+ghost { from Rattle.ed25519_dalek.specs use of_little_endian };
+
+const MASK: u64 = 0x3ffffffffff;
+const WIDE_MASK: u128 = 0x3ffffffffff;
+
+// C in limbs of 42 bits.
+const C0: u64 = 0x31a5cf5d3ed;
+const C1: u64 = 0x1e735960498;
+const C2: u64 = 0x14def9dea2f;
+
+// What a limb borrows from the next one, so that a difference of columns doesn't go below 0: 2^86, which the next one
+// pays with 2^44.
+const ROOM: u128 = 0x4000000000000000000000;
+const PAID: u128 = 0x3ffffffffff00000000000;
+
+// The highest limb of the order, 42 limbs further up, less what it pays.
+const LAST: u128 = 0xffffffffff00000000000;
+
+// 2^253 less the order.
+const R0: u64 = 0xe5a30a2c13;
+const R1: u64 = 0x218ca69fb67;
+const R2: u64 = 0x2b2106215d0;
+
+/// The low word of two.
+const WORD: u128 = 0xffffffffffffffff;
+
+/// A number below 2^256, in four words.
+#[derive(Clone, Copy)]
+pub(crate) struct Number {
+    pub(crate) w0: u64,
+    pub(crate) w1: u64,
+    pub(crate) w2: u64,
+    pub(crate) w3: u64,
+}
+
+impl Model for Number {
+    ghost Value = { ℕ };
+    ghost Number = { λ w0 w1 w2 w3. words w0 w1 w2 w3 };
+}
+
+pub(crate) const ZERO: Number = Number { w0: 0, w1: 0, w2: 0, w3: 0 };
+pub(crate) const ONE: Number = Number { w0: 1, w1: 0, w2: 0, w3: 0 };
+
+/// A number below 2^256, in seven limbs of 42 bits.
+#[derive(Drop)]
+struct Seven {
+    l0: u64,
+    l1: u64,
+    l2: u64,
+    l3: u64,
+    l4: u64,
+    l5: u64,
+    l6: u64,
+    ghost small: { (Small l0 l1 l2 l3 l4 l5) × (l6 < 2 ^ 4) },
+}
+
+impl Model for Seven {
+    ghost Value = { ℕ };
+    ghost Seven = { λ l0 l1 l2 l3 l4 l5 l6. limbs_42 l0 l1 l2 l3 l4 l5 + l6 * 2 ^ 252 };
+}
+
+/// A number below 2^546, in thirteen limbs of 42 bits.
+#[derive(Drop)]
+struct Wide {
+    l0: u64,
+    l1: u64,
+    l2: u64,
+    l3: u64,
+    l4: u64,
+    l5: u64,
+    l6: u64,
+    l7: u64,
+    l8: u64,
+    l9: u64,
+    l10: u64,
+    l11: u64,
+    l12: u64,
+    ghost small: { (Small l0 l1 l2 l3 l4 l5) × (Small l6 l7 l8 l9 l10 l11) × (l12 < 2 ^ 42) },
+}
+
+impl Model for Wide {
+    ghost Value = { ℕ };
+    ghost Wide = {
+        λ l0 l1 l2 l3 l4 l5 l6 l7 l8 l9 l10 l11 l12.
+          limbs_42 l0 l1 l2 l3 l4 l5 + (limbs_42 l6 l7 l8 l9 l10 l11 + l12 * 2 ^ 252) * 2 ^ 252
+    };
+}
+
+/// A number below 2^252, and `high` times 2^252.
+#[derive(Drop)]
+struct Half {
+    l0: u64,
+    l1: u64,
+    l2: u64,
+    l3: u64,
+    l4: u64,
+    l5: u64,
+    h0: u64,
+    h1: u64,
+    h2: u64,
+    h3: u64,
+    ghost small: { (Small l0 l1 l2 l3 l4 l5) × (Small h0 h1 h2 0 0 0) × (h3 < 2 ^ 42 + 2 ^ 8) },
+}
+
+impl Model for Half {
+    ghost Value = { ℕ };
+    ghost Half = { λ l0 l1 l2 l3 l4 l5 h0 h1 h2 h3. limbs_42 l0 l1 l2 l3 l4 l5 + limbs_42 h0 h1 h2 h3 0 0 * 2 ^ 252 };
+}
+
+/// The product of two limbs.
+#[inline(always)]
+fn wide(a: u64, b: u64) -> u128
+    requires { (a < 2 ^ 42 + 2 ^ 8) × (b < 2 ^ 42) }
+    ensures { (result ≡ a * b) × (result < 2 ^ 84 + 2 ^ 50) }
+{
+    a as u128 * b as u128
+}
+
+/// As 2^252 is -C modulo the order, C times the high part is taken from the low part. Before that, 2^168 times the
+/// order is added, which is more.
+#[inline(always)]
+fn fold_wide(x: Wide) -> Half
+    ensures { result % specs.order ≡ x % specs.order }
+{
+    let t0 = x.l0 as u128 + ROOM - wide(x.l6, C0);
+    let t1 = x.l1 as u128 + PAID - wide(x.l7, C0) - wide(x.l6, C1) + (t0 >> 42);
+    let t2 = x.l2 as u128 + PAID - wide(x.l8, C0) - wide(x.l7, C1) - wide(x.l6, C2) + (t1 >> 42);
+    let t3 = x.l3 as u128 + PAID - wide(x.l9, C0) - wide(x.l8, C1) - wide(x.l7, C2) + (t2 >> 42);
+    let t4 = x.l4 as u128 + C0 as u128 + PAID - wide(x.l10, C0) - wide(x.l9, C1) - wide(x.l8, C2) + (t3 >> 42);
+    let t5 = x.l5 as u128 + C1 as u128 + PAID - wide(x.l11, C0) - wide(x.l10, C1) - wide(x.l9, C2) + (t4 >> 42);
+    let t6 = C2 as u128 + PAID - wide(x.l12, C0) - wide(x.l11, C1) - wide(x.l10, C2) + (t5 >> 42);
+    let t7 = PAID - wide(x.l12, C1) - wide(x.l11, C2) + (t6 >> 42);
+    let t8 = LAST - wide(x.l12, C2) + (t7 >> 42);
+    Half {
+        l0: (t0 & WIDE_MASK) as u64,
+        l1: (t1 & WIDE_MASK) as u64,
+        l2: (t2 & WIDE_MASK) as u64,
+        l3: (t3 & WIDE_MASK) as u64,
+        l4: (t4 & WIDE_MASK) as u64,
+        l5: (t5 & WIDE_MASK) as u64,
+        h0: (t6 & WIDE_MASK) as u64,
+        h1: (t7 & WIDE_MASK) as u64,
+        h2: (t8 & WIDE_MASK) as u64,
+        h3: (t8 >> 42) as u64,
+    }
+}
+
+/// The same again, with 2^42 times the order.
+#[inline(always)]
+fn fold_half(x: Half) -> Number
+    ensures { result ≡ x % specs.order }
+{
+    let t0 = x.l0 as u128 + ROOM - wide(x.h0, C0);
+    let t1 = x.l1 as u128 + C0 as u128 + PAID - wide(x.h1, C0) - wide(x.h0, C1) + (t0 >> 42);
+    let t2 = x.l2 as u128 + C1 as u128 + PAID - wide(x.h2, C0) - wide(x.h1, C1) - wide(x.h0, C2) + (t1 >> 42);
+    let t3 = x.l3 as u128 + C2 as u128 + PAID - wide(x.h3, C0) - wide(x.h2, C1) - wide(x.h1, C2) + (t2 >> 42);
+    let t4 = x.l4 as u128 + PAID - wide(x.h3, C1) - wide(x.h2, C2) + (t3 >> 42);
+    let t5 = x.l5 as u128 + LAST - wide(x.h3, C2) + (t4 >> 42);
+    fold_last(
+        (t0 & WIDE_MASK) as u64,
+        (t1 & WIDE_MASK) as u64,
+        (t2 & WIDE_MASK) as u64,
+        (t3 & WIDE_MASK) as u64,
+        (t4 & WIDE_MASK) as u64,
+        (t5 & WIDE_MASK) as u64,
+        (t5 >> 42) as u64,
+    )
+}
+
+/// And again with the order itself. What is left is below twice the order.
+#[inline(always)]
+fn fold_last(l0: u64, l1: u64, l2: u64, l3: u64, l4: u64, l5: u64, high: u64) -> Number
+    requires { (Small l0 l1 l2 l3 l4 l5) × (high < 2 ^ 42 + 2 ^ 8) }
+    ensures { result ≡ (limbs_42 l0 l1 l2 l3 l4 l5 + high * 2 ^ 252) % specs.order }
+{
+    let t0 = l0 as u128 + C0 as u128 + ROOM - wide(high, C0);
+    let t1 = l1 as u128 + C1 as u128 + PAID - wide(high, C1) + (t0 >> 42);
+    let t2 = l2 as u128 + C2 as u128 + PAID - wide(high, C2) + (t1 >> 42);
+    let t3 = l3 + 0x80000000000 + (t2 >> 42) as u64;
+    let t4 = l4 + 0x3fffffffffa + (t3 >> 42);
+    let t5 = l5 + 0x3ffffffffff + (t4 >> 42);
+    settle(
+        (t0 & WIDE_MASK) as u64,
+        (t1 & WIDE_MASK) as u64,
+        (t2 & WIDE_MASK) as u64,
+        t3 & MASK,
+        t4 & MASK,
+        t5,
+    )
+}
+
+/// Takes the order away once if the number isn't below it. To find that out, 2^253 less the order is added, and bit 253
+/// of the sum tells.
+#[inline(always)]
+fn settle(l0: u64, l1: u64, l2: u64, l3: u64, l4: u64, l5: u64) -> Number
+    requires { (Small l0 l1 l2 l3 l4 0) × (limbs_42 l0 l1 l2 l3 l4 l5 < 2 * specs.order) }
+    ensures { result ≡ limbs_42 l0 l1 l2 l3 l4 l5 % specs.order }
+{
+    let carry = (l0 + R0) >> 42;
+    let carry = (l1 + R1 + carry) >> 42;
+    let carry = (l2 + R2 + carry) >> 42;
+    let carry = (l3 + MASK + carry) >> 42;
+    let carry = (l4 + MASK + carry) >> 42;
+    let more = (l5 + MASK + carry) >> 43;
+    let l0 = l0 + more * R0;
+    let l1 = l1 + more * R1 + (l0 >> 42);
+    let l2 = l2 + more * R2 + (l1 >> 42);
+    let l3 = l3 + more * MASK + (l2 >> 42);
+    let l4 = l4 + more * MASK + (l3 >> 42);
+    let l5 = (l5 + more * MASK + (l4 >> 42)) & 0x7ffffffffff;
+    Number {
+        w0: (l0 & MASK) + ((l1 & 0x3fffff) << 42),
+        w1: ((l1 & MASK) >> 22) + ((l2 & MASK) << 20) + ((l3 & 3) << 62),
+        w2: ((l3 & MASK) >> 2) + ((l4 & 0xffffff) << 40),
+        w3: ((l4 & MASK) >> 24) + (l5 << 18),
+    }
+}
+
+impl Number {
+    #[inline(always)]
+    fn limbs(self) -> Seven
+        ensures { result ≡ self }
+    {
+        Seven {
+            l0: self.w0 & MASK,
+            l1: (self.w0 >> 42) + ((self.w1 & 0xfffff) << 22),
+            l2: (self.w1 >> 20) & MASK,
+            l3: (self.w1 >> 62) + ((self.w2 & 0xffffffffff) << 2),
+            l4: (self.w2 >> 40) + ((self.w3 & 0x3ffff) << 24),
+            l5: (self.w3 >> 18) & MASK,
+            l6: self.w3 >> 60,
+        }
+    }
+}
+
+/// A number of 512 bits modulo the order.
+pub(crate) fn reduce(bytes: &[u8; 64]) -> Number
+    ensures { result ≡ of_little_endian bytes.now % specs.order }
+{
+    let (low, high) = load_wide(bytes);
+    let low = low.limbs();
+    fold_half(fold_wide(Wide {
+        l0: low.l0,
+        l1: low.l1,
+        l2: low.l2,
+        l3: low.l3,
+        l4: low.l4,
+        l5: low.l5,
+        l6: low.l6 + ((high.w0 & 0x3fffffffff) << 4),
+        l7: (high.w0 >> 38) + ((high.w1 & 0xffff) << 26),
+        l8: (high.w1 >> 16) & MASK,
+        l9: (high.w1 >> 58) + ((high.w2 & 0xfffffffff) << 6),
+        l10: (high.w2 >> 36) + ((high.w3 & 0x3fff) << 28),
+        l11: (high.w3 >> 14) & MASK,
+        l12: high.w3 >> 56,
+    }))
+}
+
+/// `r + k * a` modulo the order.
+pub(crate) fn mul_add(k: Number, a: Number, r: Number) -> Number
+    ensures { result ≡ (r + k * a) % specs.order }
+{
+    let (k, a, r) = (k.limbs(), a.limbs(), r.limbs());
+    let t0 = r.l0 as u128 + wide(k.l0, a.l0);
+    let t1 = r.l1 as u128 + wide(k.l0, a.l1) + wide(k.l1, a.l0) + (t0 >> 42);
+    let t2 = r.l2 as u128 + wide(k.l0, a.l2) + wide(k.l1, a.l1) + wide(k.l2, a.l0) + (t1 >> 42);
+    let t3 = r.l3 as u128 + wide(k.l0, a.l3) + wide(k.l1, a.l2) + wide(k.l2, a.l1) + wide(k.l3, a.l0) + (t2 >> 42);
+    let t4 = r.l4 as u128 + wide(k.l0, a.l4) + wide(k.l1, a.l3) + wide(k.l2, a.l2) + wide(k.l3, a.l1)
+        + wide(k.l4, a.l0) + (t3 >> 42);
+    let t5 = r.l5 as u128 + wide(k.l0, a.l5) + wide(k.l1, a.l4) + wide(k.l2, a.l3) + wide(k.l3, a.l2)
+        + wide(k.l4, a.l1) + wide(k.l5, a.l0) + (t4 >> 42);
+    let t6 = r.l6 as u128 + wide(k.l0, a.l6) + wide(k.l1, a.l5) + wide(k.l2, a.l4) + wide(k.l3, a.l3)
+        + wide(k.l4, a.l2) + wide(k.l5, a.l1) + wide(k.l6, a.l0) + (t5 >> 42);
+    let t7 = wide(k.l1, a.l6) + wide(k.l2, a.l5) + wide(k.l3, a.l4) + wide(k.l4, a.l3) + wide(k.l5, a.l2)
+        + wide(k.l6, a.l1) + (t6 >> 42);
+    let t8 = wide(k.l2, a.l6) + wide(k.l3, a.l5) + wide(k.l4, a.l4) + wide(k.l5, a.l3) + wide(k.l6, a.l2) + (t7 >> 42);
+    let t9 = wide(k.l3, a.l6) + wide(k.l4, a.l5) + wide(k.l5, a.l4) + wide(k.l6, a.l3) + (t8 >> 42);
+    let t10 = wide(k.l4, a.l6) + wide(k.l5, a.l5) + wide(k.l6, a.l4) + (t9 >> 42);
+    let t11 = wide(k.l5, a.l6) + wide(k.l6, a.l5) + (t10 >> 42);
+    let t12 = wide(k.l6, a.l6) + (t11 >> 42);
+    fold_half(fold_wide(Wide {
+        l0: (t0 & WIDE_MASK) as u64,
+        l1: (t1 & WIDE_MASK) as u64,
+        l2: (t2 & WIDE_MASK) as u64,
+        l3: (t3 & WIDE_MASK) as u64,
+        l4: (t4 & WIDE_MASK) as u64,
+        l5: (t5 & WIDE_MASK) as u64,
+        l6: (t6 & WIDE_MASK) as u64,
+        l7: (t7 & WIDE_MASK) as u64,
+        l8: (t8 & WIDE_MASK) as u64,
+        l9: (t9 & WIDE_MASK) as u64,
+        l10: (t10 & WIDE_MASK) as u64,
+        l11: (t11 & WIDE_MASK) as u64,
+        l12: (t12 & WIDE_MASK) as u64,
+    }))
+}
+
+impl Number {
+    /// Whether it is below the order.
+    pub(crate) fn is_reduced(self) -> bool
+        ensures { result ≡ ltb self specs.order }
+    {
+        if self.w3 != 0x1000000000000000 {
+            return self.w3 < 0x1000000000000000;
+        }
+        if self.w2 != 0 {
+            return false;
+        }
+        if self.w1 != 0x14def9dea2f79cd6 {
+            return self.w1 < 0x14def9dea2f79cd6;
+        }
+        self.w0 < 0x5812631a5cf5d3ed
+    }
+
+    /// The number with the same word added to each of its four.
+    pub(crate) fn add_to_each(self, word: u64) -> Number
+        requires { self + word * (1 + 2 ^ 64 + 2 ^ 128 + 2 ^ 192) < 2 ^ 256 }
+        ensures { result ≡ self + word * (1 + 2 ^ 64 + 2 ^ 128 + 2 ^ 192) }
+    {
+        let word = word as u128;
+        let s0 = self.w0 as u128 + word;
+        let s1 = self.w1 as u128 + word + (s0 >> 64);
+        let s2 = self.w2 as u128 + word + (s1 >> 64);
+        let s3 = self.w3 as u128 + word + (s2 >> 64);
+        Number {
+            w0: (s0 & WORD) as u64,
+            w1: (s1 & WORD) as u64,
+            w2: (s2 & WORD) as u64,
+            w3: s3 as u64,
+        }
+    }
+}

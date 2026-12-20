@@ -1,0 +1,37 @@
+// Copyright 2026 The ed25519-dalek-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Ed25519 signatures (RFC 8032), with the interface of the Rust crate `ed25519-dalek`.
+//!
+//! `specs/Lib.antt` says what keys and signatures are and which signatures are valid. The contracts say that each
+//! function here gives exactly that, and `specs/Lemmas.antt` has what follows for callers.
+//!
+//! No proof covers how long anything takes. Don't use this with keys that matter.
+
+#![targets("x86_64-linux")]
+#![total]
+
+mod bytes;
+mod error;
+mod field;
+mod hash;
+mod point;
+mod scalar;
+mod signature;
+mod signing;
+mod table;
+mod verifying;
+
+pub use error::SignatureError;
+pub use signature::Signature;
+pub use signing::{SecretKey, SigningKey};
+pub use verifying::VerifyingKey;
+
+/// How many bytes a signature has.
+pub const SIGNATURE_LENGTH: usize = 64;
+/// How many bytes a secret key has.
+pub const SECRET_KEY_LENGTH: usize = 32;
+/// How many bytes a public key has.
+pub const PUBLIC_KEY_LENGTH: usize = 32;
+/// How many bytes a secret key has with its public key.
+pub const KEYPAIR_LENGTH: usize = 64;
